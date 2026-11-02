@@ -6,7 +6,7 @@ use crate::transfer::npy::{read_npy, write_npy_f64, write_npy_i64};
 use std::path::Path;
 use std::time::Instant;
 
-pub const METHOD_VERSION: &str = "tet-repair-v1";
+pub const METHOD_VERSION: &str = "tet-repair-v2";
 
 pub struct TetRepairPipeline {
     pub config: TetRepairConfig,
@@ -15,9 +15,9 @@ pub struct TetRepairPipeline {
 impl Pipeline for TetRepairPipeline {
     // AI-FUNC-SUMMARY:
     // Purpose: Repair inverted cells and cells over the limit (flips, node moves, the joint pass) and write the mesh and a report.
-    // Inputs: self.config (paths, limit, sweeps, wall_tol, padding, joint_tol, seed, worker cap).
+    // Inputs: self.config (paths, limit, sweeps, wall_tol, padding, joint_tol, seed, worker cap, optional dihedral and height thresholds, optional region and rings).
     // Returns: Ok, or an error for unreadable or ragged arrays, an index out of range, or an I/O failure.
-    // Side effects: Reads four or five .npy files; creates output_dir and writes points.npy, tets.npy, density.npy, report.json; prints one summary line.
+    // Side effects: Reads four to six .npy files; creates output_dir and writes points.npy, tets.npy, density.npy, report.json; prints one summary line.
     // Notes: See docs/en-us/algorithms/tet-repair.md. Deterministic for a given seed.
     fn run(&self) -> Result<()> {
         let c = &self.config.tet_repair;
@@ -37,6 +37,10 @@ impl Pipeline for TetRepairPipeline {
         let cells = tets.to_index()?;
         let dens: Vec<i64> = density.to_index()?.into_iter().map(i64::from).collect();
         let pinned: Vec<bool> = fixed.to_index()?.into_iter().map(|v| v != 0).collect();
+        let region = match &c.region {
+            Some(path) => Some(read_npy(Path::new(path))?.to_index()?),
+            None => None,
+        };
         let prm = RepairParams {
             limit: c.limit,
             sweeps: c.sweeps,
@@ -44,6 +48,11 @@ impl Pipeline for TetRepairPipeline {
             padding: c.padding,
             joint_tol: c.joint_tol,
             seed: c.seed,
+            min_dihedral: c.min_dihedral,
+            min_height: c.min_height,
+            region,
+            rings: c.rings,
+            no_worse: c.no_worse,
         };
         let read_s = started.elapsed().as_secs_f64();
         let t = Instant::now();
@@ -65,6 +74,8 @@ impl Pipeline for TetRepairPipeline {
             "params": {
                 "limit": prm.limit, "sweeps": prm.sweeps, "wall_tol": prm.wall_tol,
                 "padding": prm.padding, "joint_tol": prm.joint_tol, "seed": prm.seed,
+                "min_dihedral": prm.min_dihedral, "min_height": prm.min_height,
+                "region_cells": prm.region.as_ref().map(|r| r.len()), "rings": prm.rings, "no_worse": prm.no_worse,
             },
             "points": out.points.len(),
             "cells": out.tets.len(),

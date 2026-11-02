@@ -6,6 +6,16 @@
 
 长宽比采用 YAFEQ 的定义（`MESH_verification`）：外接球半径除以三倍内切球半径，正四面体为 1；外接球半径由 `|u|²(v×w) + |v|²(w×u) + |w|²(u×v)| / 12|V|` 求得，`u, v, w` 为到第四个顶点的边。`|V| <= 1e-30` 的单元长宽比为无穷大；体积不为正或长宽比超过 `limit` 的单元为*坏单元*。
 
+## 得分、阈值和区域
+
+单元的*得分*（`cell_score`）就是它的长宽比，除非违反了两个可选阈值之一：给出 `min_dihedral`（度）时，最小二面角为 `d` 的单元得分至少为 `limit * min_dihedral / d`；给出 `min_height` 时，最小高度为 `h` 的单元（三倍体积除以最大面面积，即显式求解器稳定时间步所依赖的长度）得分至少为 `limit * min_height / h`。这样，长宽比不错但很扁、或很薄的单元也算坏单元，而一个数仍然同时用来给单元排序、判定坏单元和衡量超限量。两个阈值都不给时，得分就是长宽比，下面每一步都和原来一样（翻转和移动逐位相同；`tet-repair-v1` 与 `-v2` 一致）。
+
+下文所说的"长宽比"都指得分。
+
+给出 `region`（单元编号）时，只有这些单元、再向外扩 `rings` 圈节点邻居（默认 1）可以改变：翻转不替换区域外的单元，周围有区域外单元的节点不移动（移动和联动修复都是如此）。区域内翻转生成的新单元算在区域内。
+
+给出 `no_worse` 时，只有当节点周围的最差得分不升高时才采用节点移动。移动的目标是超限总量（这样一个改善不了的单元不会挡住其他单元），这可能以一个单元换另一个；`no_worse` 禁止这种交换。
+
 ## 规则
 
 1. **填充区。** 给出 `padding` 时，体积为零（`|V| <= 1e-9 L³`，`L` 为最长边）、有一个面贴着填充区单元、且四个角都在填充区单元上的坏单元划给填充区。有一个角在体内的扁单元不划出去：划走之后，体的外表面上会留下一条伸到那个角、厚度为零的缝。
@@ -31,4 +41,4 @@ Nelder-Mead 与 scipy 的非自适应版本相同（反射 1、扩张 2、收缩
 
 ## 输入与输出
 
-运行示例见 [`examples/tet-repair.md`](../examples/tet-repair.md)，函数见 [`reference/pipeline-tet-repair.md`](../reference/pipeline-tet-repair.md)。数组以 `.npy` 文件传递：`points` `(n, 3)` f64；`tets` `(m, 4)`、`density` `(m)`、`fixed` `(n)`（0/1）为非负整数；可选 `layer` `(k, 3)`。输出为 `points.npy`、`tets.npy`（int64，按顺序为存活单元：输入中保留的单元，再接翻转生成的单元）、`density.npy`（int64）和 `report.json`（`method_version` `tet-repair-v1`、构建标识、参数、计数、修复报告——修复前的坏单元、划给填充区的单元、每次翻转、每个移动的节点、之后的翻转和超限单元数、之后的最差长宽比（不计填充区）——以及耗时）。
+运行示例见 [`examples/tet-repair.md`](../examples/tet-repair.md)，函数见 [`reference/pipeline-tet-repair.md`](../reference/pipeline-tet-repair.md)。数组以 `.npy` 文件传递：`points` `(n, 3)` f64；`tets` `(m, 4)`、`density` `(m)`、`fixed` `(n)`（0/1）为非负整数；可选 `layer` `(k, 3)`。输出为 `points.npy`、`tets.npy`（int64，按顺序为存活单元：输入中保留的单元，再接翻转生成的单元）、`density.npy`（int64）和 `report.json`（`method_version` `tet-repair-v2`、构建标识、参数、计数、修复报告——修复前的坏单元、划给填充区的单元、每次翻转、每个移动的节点、之后的翻转和超限单元数、之后的最差长宽比（不计填充区）——以及耗时）。

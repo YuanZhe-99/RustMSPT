@@ -64,7 +64,7 @@ Documentation lives in three tiers, each answering a different question:
 | VTU I/O / volume-mesh rendering (`mesh-render`) | — | `reference/mesh-render-and-vtu.md` |
 | State-map point location (`state-map`: where a remesh's sampling points sit in the last frame's tets; BVH, rayon, GPU candidate pass) | `algorithms/state-map-location.md` | `reference/pipeline-state-map.md` |
 | Closest point on triangles or segments (`closest`: nearest primitive, point and distance for many queries; BVH, rayon, GPU seed pass) | `algorithms/closest-point.md` | `reference/pipeline-closest.md` |
-| Tetrahedral mesh repair (`tet-repair`: inverted and over-limit cells by flips and node moves; simHelper's flip_repair natively) | `algorithms/tet-repair.md` | `reference/pipeline-tet-repair.md` |
+| Tetrahedral mesh repair (`tet-repair`: inverted and bad cells -- aspect ratio, optional dihedral and height thresholds, optional region -- by flips and node moves; simHelper's flip_repair natively) | `algorithms/tet-repair.md` | `reference/pipeline-tet-repair.md` |
 | Seeded, recorded, void-aware placement (`pack` with a `placement:` block) | `algorithms/void-aware-placement.md` | `reference/pipeline-placement.md`, `reference/config.md` (`placement.rs`) |
 | Placement recovery, completed extension and bounded geometry caching | `algorithms/placement-checkpoints-and-memory.md` | `reference/pipeline-placement-state.md` |
 | Build identity (`version`, `--version`, the `tool` block in placement outputs) | — | `reference/core-and-compute.md` |

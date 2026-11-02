@@ -30,7 +30,21 @@ tet_repair:
   cpu_max: -1
 ```
 
-`padding` (a density dropped before a solve), `joint_tol` and `layer` are optional.
+`padding` (a density dropped before a solve), `joint_tol` and `layer` are optional, and so
+are the score thresholds `min_dihedral` (degrees) and `min_height` (length), a `region`
+(`.npy` of cell indices) with `rings` (default 1), and `no_worse` (default false):
+
+```yaml
+  limit: 5
+  min_dihedral: 10
+  min_height: 0.04
+  region: "work/repair/region.npy"
+  rings: 1
+  no_worse: true
+```
+
+The report's `params` then names them, and its `repair` block gives the smallest
+dihedral angle and height after (`dihedral_min_after`, `height_min_after`).
 
 ## Run
 
@@ -58,7 +72,7 @@ shown, the build identity cut short):
 ```json
 {
   "cells": 1152074,
-  "method_version": "tet-repair-v1",
+  "method_version": "tet-repair-v2",
   "params": { "joint_tol": null, "limit": 9.999999990000001, "padding": null, "seed": 0, "sweeps": 20, "wall_tol": 0.0 },
   "points": 232093,
   "repair": {

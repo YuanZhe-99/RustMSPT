@@ -52,7 +52,7 @@ cargo build --release
 ```json
 {
   "cells": 1152074,
-  "method_version": "tet-repair-v1",
+  "method_version": "tet-repair-v2",
   "params": { "joint_tol": null, "limit": 9.999999990000001, "padding": null, "seed": 0, "sweeps": 20, "wall_tol": 0.0 },
   "points": 232093,
   "repair": {
@@ -74,3 +74,18 @@ cargo build --release
   "workers": 8
 }
 ```
+
+## 新增选项
+
+得分阈值 `min_dihedral`（度）和 `min_height`（长度）、`region`（单元编号 `.npy`）及 `rings`（默认 1）、`no_worse`（默认 false）都是可选的：
+
+```yaml
+  limit: 5
+  min_dihedral: 10
+  min_height: 0.04
+  region: "work/repair/region.npy"
+  rings: 1
+  no_worse: true
+```
+
+报告的 `params` 会写出这些值，`repair` 块给出修复后的最小二面角和最小高度（`dihedral_min_after`、`height_min_after`）。

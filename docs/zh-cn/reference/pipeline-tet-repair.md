@@ -18,7 +18,10 @@
 | `repair` | `src/geometry/tet_repair.rs:692` | 整套规则：填充区、翻转与移动、联动修复。 |
 | `TetRepairParams` | `src/config/tet_repair.rs:9` | YAML 中的 `tet_repair` 块。 |
 | `TetRepairConfig` | `src/config/tet_repair.rs:45` | 整个文档。 |
-| `METHOD_VERSION` | `src/pipeline/tet_repair.rs:9` | `tet-repair-v1`，写入每份报告。 |
+| `min_dihedral` | `src/geometry/tet_repair.rs` | 单个单元的最小二面角（度）。 |
+| `min_height` | `src/geometry/tet_repair.rs` | 单个单元的最小高度（三倍体积除以最大面）。 |
+| `cell_score` | `src/geometry/tet_repair.rs` | 得分：长宽比，违反二面角或高度阈值时提高。 |
+| `METHOD_VERSION` | `src/pipeline/tet_repair.rs:9` | `tet-repair-v2`，写入每份报告。 |
 | `TetRepairPipeline` | `src/pipeline/tet_repair.rs:11` | 该子命令的流水线。 |
 | `TetRepairPipeline::run` | `src/pipeline/tet_repair.rs:22` | 读取、修复、写出网格和报告。 |
 
@@ -50,3 +53,10 @@
 - **参数：** `self.config.tet_repair`：数组路径、`output_dir`、`limit`（默认 10）、`sweeps`（20）、`wall_tol`（0）、`padding`、`joint_tol`、`seed`（0）、`cpu_max`。
 - **返回：** `Ok`；数组无法读取或形状不齐、编号越界、或读写失败时报错。
 - **副作用：** 读取数组；在 `output_dir` 下写出 `points.npy`、`tets.npy`、`density.npy` 和 `report.json`；打印一行摘要。
+
+## 新增选项（`tet-repair-v2`）
+
+- `RepairParams` 增加 `min_dihedral`、`min_height`、`region`、`rings`、`no_worse`，并实现 `Default`（与子命令默认值相同）。
+- `RepairReport` 增加 `dihedral_min_after`、`height_min_after`；`over_limit_after` 统计得分超过 `limit` 的单元。
+- `repair` 对区域外单元编号越界报 `InvalidConfig`；给出 `region` 时只在区域（扩 `rings` 圈）内修复。
+- 管线配置增加 `min_dihedral`、`min_height`、`region`（单元编号 `.npy`）、`rings`（默认 1）、`no_worse`（默认 false），报告的 `params` 中写出这些值。

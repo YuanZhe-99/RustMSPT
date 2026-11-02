@@ -8,7 +8,7 @@ pub const FLAT: f64 = 1e-30;
 const JOINT_TRIES: usize = 20000;
 const PENALTY: f64 = 1e6;
 
-// AI-FUNC-SUMMARY: Parameters of one repair: the aspect-ratio limit, flip sweeps, how far a wall or layer node may slide, the padding density, the joint pass's tolerance and seed; carries no behaviour.
+// AI-FUNC-SUMMARY: Parameters of one repair: the aspect-ratio limit, flip sweeps, how far a wall or layer node may slide, the padding density, the joint pass's tolerance and seed, the optional smallest dihedral angle (degrees) and smallest height (3 V over the largest face) a cell may have, the optional region (cells, grown by `rings` rings of node neighbours) outside which nothing changes, and whether a node move must also leave the worst score round the node no higher (`no_worse`); carries no behaviour.
 #[derive(Debug, Clone)]
 pub struct RepairParams {
     pub limit: f64,
@@ -17,6 +17,30 @@ pub struct RepairParams {
     pub padding: Option<i64>,
     pub joint_tol: Option<f64>,
     pub seed: u64,
+    pub min_dihedral: Option<f64>,
+    pub min_height: Option<f64>,
+    pub region: Option<Vec<u32>>,
+    pub rings: usize,
+    pub no_worse: bool,
+}
+
+impl Default for RepairParams {
+    // AI-FUNC-SUMMARY: The defaults of the tet-repair subcommand: limit 10, 20 sweeps, nothing slides, no padding, seed 0, no dihedral or height threshold, the whole mesh; returns RepairParams; side effects: none.
+    fn default() -> Self {
+        RepairParams {
+            limit: 10.0,
+            sweeps: 20,
+            wall_tol: 0.0,
+            padding: None,
+            joint_tol: None,
+            seed: 0,
+            min_dihedral: None,
+            min_height: None,
+            region: None,
+            rings: 1,
+            no_worse: false,
+        }
+    }
 }
 
 // AI-FUNC-SUMMARY: One flip taken: its kind ("2-3", "3-2", "4-4"), where (mean of the first replaced cell's corners) and the worst ratio before and after; carries no behaviour.
@@ -46,7 +70,7 @@ pub struct ToPadding {
     pub at: [f64; 3],
 }
 
-// AI-FUNC-SUMMARY: What a repair did and left: the cells bad before, cells given to the padding, flips, nodes moved, and the cells inverted or over the limit after with the worst ratio; carries no behaviour.
+// AI-FUNC-SUMMARY: What a repair did and left: the cells bad before, cells given to the padding, flips, nodes moved, and the cells inverted or bad (over the limit, or under a dihedral or height threshold) after, with the worst aspect ratio, the smallest dihedral angle and the smallest height; carries no behaviour.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RepairReport {
     pub bad_before: usize,
@@ -56,6 +80,8 @@ pub struct RepairReport {
     pub inverted_after: usize,
     pub over_limit_after: usize,
     pub ratio_max_after: f64,
+    pub dihedral_min_after: f64,
+    pub height_min_after: f64,
 }
 
 // AI-FUNC-SUMMARY: The repaired mesh: points, cells, densities, and the report; carries no behaviour.
@@ -113,6 +139,75 @@ pub fn aspect_ratio(q: &[[f64; 3]; 4]) -> (f64, f64) {
     let circum = norm(&num) / (12.0 * volume.abs());
     let inner = 3.0 * volume.abs() / area;
     (circum / (3.0 * inner), volume)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: The smallest of the six dihedral angles of a tetrahedron, in degrees.
+// Inputs: the four corners.
+// Returns: the angle; 0 for a cell with a degenerate face.
+// Side effects: None.
+pub fn min_dihedral(q: &[[f64; 3]; 4]) -> f64 {
+    let mut out = 180.0f64;
+    for (i, j, k, l) in [(0, 1, 2, 3), (0, 2, 1, 3), (0, 3, 1, 2), (1, 2, 0, 3), (1, 3, 0, 2), (2, 3, 0, 1)] {
+        let e = sub(&q[j], &q[i]);
+        let le = norm(&e);
+        if le <= 0.0 {
+            return 0.0;
+        }
+        let e = [e[0] / le, e[1] / le, e[2] / le];
+        let mut u = sub(&q[k], &q[i]);
+        let mut v = sub(&q[l], &q[i]);
+        let (du, dv) = (dot(&u, &e), dot(&v, &e));
+        for d in 0..3 {
+            u[d] -= du * e[d];
+            v[d] -= dv * e[d];
+        }
+        let (nu, nv) = (norm(&u), norm(&v));
+        if nu <= 0.0 || nv <= 0.0 {
+            return 0.0;
+        }
+        out = out.min((dot(&u, &v) / (nu * nv)).clamp(-1.0, 1.0).acos().to_degrees());
+    }
+    out
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: The smallest height of a tetrahedron: three times its volume over its largest face (the length an explicit solver's stable time step scales with).
+// Inputs: the four corners.
+// Returns: the height (non-negative); 0 for a cell of no volume.
+// Side effects: None.
+pub fn min_height(q: &[[f64; 3]; 4]) -> f64 {
+    let volume = dot(&cross(&sub(&q[1], &q[0]), &sub(&q[2], &q[0])), &sub(&q[3], &q[0])) / 6.0;
+    let mut face: f64 = 0.0;
+    for (i, j, k) in [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)] {
+        face = face.max(0.5 * norm(&cross(&sub(&q[j], &q[i]), &sub(&q[k], &q[i]))));
+    }
+    if face <= 0.0 {
+        0.0
+    } else {
+        3.0 * volume.abs() / face
+    }
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: A cell's score: its aspect ratio, raised to limit x (threshold / value) when its smallest dihedral angle or smallest height is under the given threshold, so one number orders cells, decides which are bad (score over the limit) and measures their excess.
+// Inputs: the four corners, the limit, the optional dihedral (degrees) and height thresholds.
+// Returns: (score, signed volume); the score is infinite when |volume| <= FLAT.
+// Side effects: None.
+// Notes: With neither threshold the score is the aspect ratio, so a repair without them is the one without this function.
+pub fn cell_score(q: &[[f64; 3]; 4], limit: f64, dihedral: Option<f64>, height: Option<f64>) -> (f64, f64) {
+    let (r, v) = aspect_ratio(q);
+    if !r.is_finite() {
+        return (r, v);
+    }
+    let mut s = r;
+    if let Some(d) = dihedral {
+        s = s.max(limit * d / min_dihedral(q).max(1e-300));
+    }
+    if let Some(h) = height {
+        s = s.max(limit * h / min_height(q).max(1e-300));
+    }
+    (s, v)
 }
 
 // AI-FUNC-SUMMARY: Distance from x to the nearest of the triangles; returns f64 (infinite for none); side effects: none.
@@ -224,17 +319,28 @@ struct State<'a> {
     lo: [f64; 3],
     hi: [f64; 3],
     prm: &'a RepairParams,
+    allowed: Option<Vec<bool>>,
     watch: BTreeSet<u32>,
     flips: Vec<Flip>,
     moved: Vec<Moved>,
 }
 
 impl State<'_> {
-    // AI-FUNC-SUMMARY: Ratio (infinite for no volume) and signed volume of cell corners t; returns (f64, f64); side effects: none.
+    // AI-FUNC-SUMMARY: Score (cell_score: the aspect ratio, raised under a dihedral or height threshold) and signed volume of corners q; returns (f64, f64); side effects: none.
+    fn score_of(&self, q: &[[f64; 3]; 4]) -> (f64, f64) {
+        cell_score(q, self.prm.limit, self.prm.min_dihedral, self.prm.min_height)
+    }
+
+    // AI-FUNC-SUMMARY: Score (infinite for no volume) and signed volume of cell corners t; returns (f64, f64); side effects: none.
     fn quality(&self, t: &[u32; 4]) -> (f64, f64) {
         let q = [self.p[t[0] as usize], self.p[t[1] as usize], self.p[t[2] as usize], self.p[t[3] as usize]];
-        let (r, v) = aspect_ratio(&q);
+        let (r, v) = self.score_of(&q);
         (if v > FLAT { r } else { f64::INFINITY }, v)
+    }
+
+    // AI-FUNC-SUMMARY: Whether cell j lies in the region the repair may change (always, without a region); returns bool; side effects: none.
+    fn may_change(&self, j: u32) -> bool {
+        self.allowed.as_ref().is_none_or(|a| a[j as usize])
     }
 
     // AI-FUNC-SUMMARY: Signed volume of cell corners t; returns f64; side effects: none.
@@ -286,13 +392,16 @@ impl State<'_> {
                 continue;
             }
             let j = nb[0];
+            if !self.may_change(j) {
+                continue;
+            }
             let a = *t.iter().find(|n| !f.contains(n)).unwrap();
             let b = *self.cells[j as usize].iter().find(|n| !f.contains(n)).unwrap();
             out.push((vec![i, j], vec![[a, b, f[0], f[1]], [a, b, f[1], f[2]], [a, b, f[2], f[0]]]));
         }
         for e in [[t[0], t[1]], [t[0], t[2]], [t[0], t[3]], [t[1], t[2]], [t[1], t[3]], [t[2], t[3]]] {
             let ring = self.holding(&e);
-            if !(ring.len() == 3 || ring.len() == 4) || ring.iter().any(|&j| self.dens[j as usize] != di) {
+            if !(ring.len() == 3 || ring.len() == 4) || ring.iter().any(|&j| self.dens[j as usize] != di || !self.may_change(j)) {
                 continue;
             }
             if self.pinned[e[0] as usize] && self.pinned[e[1] as usize] {
@@ -359,6 +468,9 @@ impl State<'_> {
             self.cells.push(*x);
             self.dens.push(d);
             self.alive.push(true);
+            if let Some(a) = self.allowed.as_mut() {
+                a.push(true);
+            }
             for &n in x {
                 self.by_node[n as usize].push(k);
             }
@@ -439,6 +551,18 @@ impl State<'_> {
         [self.p[f[0] as usize], self.p[f[1] as usize], self.p[f[2] as usize]]
     }
 
+    // AI-FUNC-SUMMARY: Worst score of the cells round node n with n at x (infinite when one has no volume); returns f64; side effects: none.
+    fn worst_at(&self, x: &[f64; 3], n: u32, star: &[u32]) -> f64 {
+        star.iter()
+            .map(|&j| {
+                let c = self.cells[j as usize];
+                let q: [[f64; 3]; 4] = std::array::from_fn(|k| if c[k] == n { *x } else { self.p[c[k] as usize] });
+                let (r, v) = self.score_of(&q);
+                if v <= FLAT { f64::INFINITY } else { r }
+            })
+            .fold(0.0, f64::max)
+    }
+
     // AI-FUNC-SUMMARY: Total excess over the limit of the cells round node n with n at x (PENALTY when one is inverted or n is farther than wall_tol off `wall`); returns f64; side effects: none.
     fn excess(&self, x: &[f64; 3], n: u32, star: &[u32], wall: Option<&[[[f64; 3]; 3]]>) -> f64 {
         if let Some(w) = wall {
@@ -450,7 +574,7 @@ impl State<'_> {
         for &j in star {
             let c = self.cells[j as usize];
             let q: [[f64; 3]; 4] = std::array::from_fn(|k| if c[k] == n { *x } else { self.p[c[k] as usize] });
-            let (r, v) = aspect_ratio(&q);
+            let (r, v) = self.score_of(&q);
             if v <= FLAT {
                 return PENALTY;
             }
@@ -473,6 +597,9 @@ impl State<'_> {
             }
             for n in self.cells[i as usize] {
                 let star = self.star(n);
+                if star.iter().any(|&j| !self.may_change(j)) {
+                    continue;
+                }
                 let kinds = star.iter().map(|&j| self.dens[j as usize]).collect::<BTreeSet<_>>().len();
                 let slide = self.pinned[n as usize] && kinds == 1 && self.on_layer.contains_key(&n);
                 if (self.pinned[n as usize] && !slide) || !(kinds == 1 || (kinds == 2 && self.prm.wall_tol > 0.0)) {
@@ -512,7 +639,8 @@ impl State<'_> {
                         best = (f2, [x2[0], x2[1], x2[2]]);
                     }
                 }
-                if best.0 < now - 1e-9 && best.0 < 1e5 {
+                let worse = self.prm.no_worse && self.worst_at(&best.1, n, &star) > self.worst_at(&start, n, &star);
+                if best.0 < now - 1e-9 && best.0 < 1e5 && !worse {
                     self.p[n as usize] = best.1;
                     self.watch.extend(star.iter().copied());
                     self.moved.push(Moved {
@@ -545,7 +673,7 @@ impl State<'_> {
     fn constraint(&self, n: u32, tol: f64) -> (bool, Vec<Vec<[[f64; 3]; 3]>>) {
         let star = self.star(n);
         let kinds = star.iter().map(|&j| self.dens[j as usize]).collect::<BTreeSet<_>>().len();
-        if self.on_box(n) || kinds > 2 {
+        if self.on_box(n) || kinds > 2 || star.iter().any(|&j| !self.may_change(j)) {
             return (false, vec![]);
         }
         let mut keep = Vec::new();
@@ -574,7 +702,7 @@ impl State<'_> {
                 Some(s) => [xyz[3 * s], xyz[3 * s + 1], xyz[3 * s + 2]],
                 None => self.p[c[k] as usize],
             });
-            let (r, v) = aspect_ratio(&q);
+            let (r, v) = self.score_of(&q);
             if v <= FLAT {
                 bad += 1;
             } else {
@@ -722,6 +850,24 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
             }
         }
     }
+    if prm.region.as_ref().is_some_and(|r| r.iter().any(|&c| c as usize >= m)) {
+        return Err(RustMsptError::InvalidConfig("a region cell index is out of range".into()));
+    }
+    let allowed: Option<Vec<bool>> = prm.region.as_ref().map(|r| {
+        let mut a = vec![false; m];
+        for &c in r {
+            a[c as usize] = true;
+        }
+        for _ in 0..prm.rings {
+            let nodes: BTreeSet<u32> = (0..m).filter(|&j| a[j]).flat_map(|j| cells[j]).collect();
+            for v in nodes {
+                for &j in &by_node[v as usize] {
+                    a[j as usize] = true;
+                }
+            }
+        }
+        a
+    });
     let mut st = State {
         p,
         cells,
@@ -733,13 +879,14 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
         lo,
         hi,
         prm,
+        allowed,
         watch: BTreeSet::new(),
         flips: Vec::new(),
         moved: Vec::new(),
     };
     let first: Vec<(f64, f64)> = st.cells.par_iter().map(|c| {
         let q = [st.p[c[0] as usize], st.p[c[1] as usize], st.p[c[2] as usize], st.p[c[3] as usize]];
-        aspect_ratio(&q)
+        st.score_of(&q)
     }).collect();
     let bad0: Vec<u32> = (0..m as u32).filter(|&i| first[i as usize].0 > prm.limit || first[i as usize].1 <= 0.0).collect();
     let mut to_padding = Vec::new();
@@ -768,7 +915,11 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
             }
         }
     }
-    st.watch = bad0.iter().copied().filter(|&i| prm.padding.is_none_or(|pad| st.dens[i as usize] != pad)).collect();
+    st.watch = bad0
+        .iter()
+        .copied()
+        .filter(|&i| prm.padding.is_none_or(|pad| st.dens[i as usize] != pad) && st.may_change(i))
+        .collect();
     for _ in 0..4 {
         let flipped = st.flip_pass();
         let shifted = st.move_pass();
@@ -788,11 +939,15 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
     let keep: Vec<usize> = (0..st.cells.len()).filter(|&i| st.alive[i]).collect();
     let tets_out: Vec<[u32; 4]> = keep.iter().map(|&i| st.cells[i]).collect();
     let dens_out: Vec<i64> = keep.iter().map(|&i| st.dens[i]).collect();
-    let after: Vec<(f64, f64)> = tets_out
+    let after: Vec<(f64, f64, f64, f64, f64)> = tets_out
         .par_iter()
         .zip(dens_out.par_iter())
         .filter(|(_, &d)| prm.padding.is_none_or(|pad| d != pad))
-        .map(|(c, _)| aspect_ratio(&[st.p[c[0] as usize], st.p[c[1] as usize], st.p[c[2] as usize], st.p[c[3] as usize]]))
+        .map(|(c, _)| {
+            let q = [st.p[c[0] as usize], st.p[c[1] as usize], st.p[c[2] as usize], st.p[c[3] as usize]];
+            let (r, v) = aspect_ratio(&q);
+            (r, v, st.score_of(&q).0, min_dihedral(&q), min_height(&q))
+        })
         .collect();
     let report = RepairReport {
         bad_before: bad0.len(),
@@ -800,8 +955,10 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
         flips: st.flips,
         nodes_moved: st.moved,
         inverted_after: after.iter().filter(|q| q.1 <= 0.0).count(),
-        over_limit_after: after.iter().filter(|q| q.0 > prm.limit).count(),
+        over_limit_after: after.iter().filter(|q| q.2 > prm.limit).count(),
         ratio_max_after: after.iter().map(|q| q.0).fold(0.0, f64::max),
+        dihedral_min_after: after.iter().map(|q| q.3).fold(180.0, f64::min),
+        height_min_after: after.iter().map(|q| q.4).fold(f64::INFINITY, f64::min),
     };
     Ok(Repaired { points: st.p, tets: tets_out, density: dens_out, report })
 }
@@ -876,7 +1033,7 @@ mod tests {
         pts[3 * centre] = 2.3;
         let density = vec![1001i64; tets.len() / 4];
         let fixed = vec![false; n as usize];
-        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 0 };
+        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 0, ..RepairParams::default() };
         let out = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
         assert!(out.report.bad_before > 0);
         assert_eq!(out.report.inverted_after, 0);
@@ -915,7 +1072,7 @@ mod tests {
             pts[3 * v + 1] += 0.93;
         }
         let fixed = vec![false; pts.len() / 3];
-        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 3 };
+        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 3, ..RepairParams::default() };
         let a = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
         let b = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
         assert!(a.report.bad_before > 0, "the fixture must need repair");
@@ -929,7 +1086,7 @@ mod tests {
     // AI-FUNC-SUMMARY: Verify a flat cell with a face and every corner on the padding is given to it, and one reaching into the body by a corner is not (simHelper's tests of the same rule).
     #[test]
     fn a_flat_cell_goes_to_the_padding_only_with_every_corner_on_it() {
-        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: Some(1000), joint_tol: None, seed: 0 };
+        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: Some(1000), joint_tol: None, seed: 0, ..RepairParams::default() };
         let pts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.5, 1.0, 0.5, 0.5, -1.0];
         let tets = [0, 1, 2, 3, 0, 1, 2, 4, 1, 3, 2, 4, 0, 2, 3, 5, 0, 3, 1, 5];
         let r = repair(&pts, &tets, &[1001, 1000, 1000, 1001, 1001], &[false; 6], &[], &prm).unwrap();
@@ -945,10 +1102,87 @@ mod tests {
         assert_eq!(r.density.iter().filter(|&&d| d == 1000).count(), 1);
     }
 
+    // AI-FUNC-SUMMARY: Verify the score is the aspect ratio without thresholds and is raised by a dihedral or height threshold a cell breaks.
+    #[test]
+    fn the_score_is_the_ratio_unless_a_threshold_is_broken() {
+        let q = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.3, 0.05]];
+        let (r, _) = aspect_ratio(&q);
+        assert_eq!(cell_score(&q, 10.0, None, None).0, r);
+        let d = min_dihedral(&q);
+        let h = min_height(&q);
+        assert!(d > 0.0 && d < 20.0 && h > 0.0);
+        assert!((cell_score(&q, 10.0, Some(2.0 * d), None).0 - r.max(20.0)).abs() < 1e-9);
+        assert!((cell_score(&q, 10.0, None, Some(4.0 * h)).0 - r.max(40.0)).abs() < 1e-9);
+        let s = 1.0 / 2f64.sqrt();
+        let reg = [[1.0, 0.0, -s], [-1.0, 0.0, -s], [0.0, 1.0, s], [0.0, -1.0, s]];
+        assert!((min_dihedral(&reg) - (1.0f64 / 3.0).acos().to_degrees()).abs() < 1e-9);
+    }
+
+    // AI-FUNC-SUMMARY: Verify a dihedral threshold makes a flattened but low-ratio neighbourhood bad and the repair raises its smallest angle, while the same mesh without the threshold is left alone.
+    #[test]
+    fn a_dihedral_threshold_is_repaired() {
+        let (mut pts, tets) = cube(3);
+        let centre = 21usize;
+        pts[3 * centre + 2] += 0.45;
+        let density = vec![1001i64; tets.len() / 4];
+        let fixed = vec![false; pts.len() / 3];
+        let plain = RepairParams { limit: 10.0, ..RepairParams::default() };
+        let r0 = repair(&pts, &tets, &density, &fixed, &[], &plain).unwrap();
+        let cells: Vec<[[f64; 3]; 4]> = tets
+            .chunks_exact(4)
+            .map(|c| std::array::from_fn(|k| [pts[3 * c[k] as usize], pts[3 * c[k] as usize + 1], pts[3 * c[k] as usize + 2]]))
+            .collect();
+        let before = cells.iter().map(min_dihedral).fold(180.0, f64::min);
+        let want = before + 5.0;
+        let strict = RepairParams { limit: 10.0, min_dihedral: Some(want), ..RepairParams::default() };
+        let r1 = repair(&pts, &tets, &density, &fixed, &[], &strict).unwrap();
+        assert_eq!(r0.report.bad_before, 0, "no cell is over the ratio limit");
+        assert!(r1.report.bad_before > 0, "the threshold makes cells bad");
+        assert!(r1.report.dihedral_min_after > before + 1.0, "{} -> {}", before, r1.report.dihedral_min_after);
+        assert_eq!(r1.report.inverted_after, 0);
+    }
+
+    // AI-FUNC-SUMMARY: Verify a repair given a region changes no node and no cell outside the region grown by its rings.
+    #[test]
+    fn nothing_changes_outside_the_region() {
+        let (mut pts, tets) = cube(4);
+        for v in [31usize, 81] {
+            pts[3 * v + 1] += 0.93;
+        }
+        let m = tets.len() / 4;
+        let density = vec![1001i64; m];
+        let fixed = vec![false; pts.len() / 3];
+        let cells: Vec<[u32; 4]> = tets.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        let region: Vec<u32> = (0..m as u32).filter(|&j| cells[j as usize].contains(&31)).collect();
+        let prm = RepairParams { limit: 10.0, region: Some(region.clone()), rings: 1, ..RepairParams::default() };
+        let out = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
+        let mut grown: BTreeSet<u32> = region.iter().copied().collect();
+        let nodes: BTreeSet<u32> = grown.iter().flat_map(|&j| cells[j as usize]).collect();
+        for (j, c) in cells.iter().enumerate() {
+            if c.iter().any(|v| nodes.contains(v)) {
+                grown.insert(j as u32);
+            }
+        }
+        let inside: BTreeSet<u32> = grown.iter().flat_map(|&j| cells[j as usize]).collect();
+        for (k, p) in out.points.iter().enumerate() {
+            if !inside.contains(&(k as u32)) {
+                assert_eq!(p, &[pts[3 * k], pts[3 * k + 1], pts[3 * k + 2]], "node {k} outside the region moved");
+            }
+        }
+        let kept: BTreeSet<[u32; 4]> = out.tets.iter().copied().collect();
+        for (j, c) in cells.iter().enumerate() {
+            if !grown.contains(&(j as u32)) {
+                assert!(kept.contains(c), "cell {j} outside the region changed");
+            }
+        }
+        let p81 = &out.points[81];
+        assert_eq!(p81, &[pts[243], pts[244], pts[245]], "the bad node outside the region stays");
+    }
+
     // AI-FUNC-SUMMARY: Verify ragged inputs and out-of-range indices are refused.
     #[test]
     fn refuses_bad_inputs() {
-        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 0 };
+        let prm = RepairParams { limit: 10.0, sweeps: 20, wall_tol: 0.0, padding: None, joint_tol: None, seed: 0, ..RepairParams::default() };
         assert!(repair(&[0.0; 12], &[0, 1, 2, 4], &[1], &[false; 4], &[], &prm).is_err());
         assert!(repair(&[0.0; 12], &[0, 1, 2, 3], &[1, 2], &[false; 4], &[], &prm).is_err());
     }

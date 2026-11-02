@@ -1029,17 +1029,20 @@ run_placement_in_pool 分派及 PlacementControl 阶段标签也在该处记录�
 | Item | Module | Source | Summary |
 |---|---|---|---|
 | `FLAT` | Tet repair | `src/geometry/tet_repair.rs:7` | `1e-30`: a cell with no more volume has an infinite ratio. |
-| `RepairParams` | Tet repair | `src/geometry/tet_repair.rs:13` | limit, sweeps, wall_tol, padding, joint_tol, seed. |
+| `RepairParams` | Tet repair | `src/geometry/tet_repair.rs:13` | limit, sweeps, wall_tol, padding, joint_tol, seed, min_dihedral, min_height, region, rings, no_worse. |
 | `Flip` | Tet repair | `src/geometry/tet_repair.rs:24` | A flip taken: kind, where, worst ratio before and after. |
 | `Moved` | Tet repair | `src/geometry/tet_repair.rs:32` | A node moved: node, along a wall or a layer, distance, excess before (`None`: inverted) and after, joint pass or not. |
 | `ToPadding` | Tet repair | `src/geometry/tet_repair.rs:43` | A flat cell given to the padding. |
 | `RepairReport` | Tet repair | `src/geometry/tet_repair.rs:51` | Bad before, to padding, flips, moves, inverted and over the limit after, worst ratio after. |
 | `Repaired` | Tet repair | `src/geometry/tet_repair.rs:62` | Points, live cells, densities, report. |
 | `aspect_ratio` | Tet repair | `src/geometry/tet_repair.rs:95` | YAFEQ's ratio and the signed volume of one cell. |
+| `min_dihedral` | Tet repair | `src/geometry/tet_repair.rs` | The smallest dihedral angle of one cell, degrees. |
+| `min_height` | Tet repair | `src/geometry/tet_repair.rs` | The smallest height of one cell (3 V over its largest face). |
+| `cell_score` | Tet repair | `src/geometry/tet_repair.rs` | The score: aspect ratio, raised under a dihedral or height threshold. |
 | `nelder_mead` | Tet repair | `src/geometry/tet_repair.rs:136` | scipy's non-adaptive Nelder-Mead. |
 | `repair` | Tet repair | `src/geometry/tet_repair.rs:692` | The whole rule: padding, flips and moves, the joint pass. |
 | `TetRepairParams` | Tet repair | `src/config/tet_repair.rs:9` | The `tet_repair` YAML block. |
 | `TetRepairConfig` | Tet repair | `src/config/tet_repair.rs:45` | The document. |
-| `METHOD_VERSION` | Tet repair | `src/pipeline/tet_repair.rs:9` | `tet-repair-v1`, written in every report. |
+| `METHOD_VERSION` | Tet repair | `src/pipeline/tet_repair.rs:9` | `tet-repair-v2`, written in every report. |
 | `TetRepairPipeline` | Tet repair | `src/pipeline/tet_repair.rs:11` | The subcommand's pipeline. |
 | `TetRepairPipeline::run` | Tet repair | `src/pipeline/tet_repair.rs:22` | Read, repair, write the mesh and the report. |

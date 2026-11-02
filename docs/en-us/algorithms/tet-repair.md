@@ -16,6 +16,29 @@ the inradius, 1 for a regular tetrahedron, the circumradius from
 corner. A cell with `|V| <= 1e-30` has an infinite ratio; a cell is *bad* when its
 volume is not positive or its ratio is over `limit`.
 
+## Score, thresholds and region
+
+A cell's *score* (`cell_score`) is its aspect ratio unless one of two optional
+thresholds is broken: with `min_dihedral` (degrees) the score is at least
+`limit * min_dihedral / d` for a cell whose smallest dihedral angle is `d`, and with
+`min_height` at least `limit * min_height / h` for a cell whose smallest height (three
+times its volume over its largest face, the length an explicit solver's stable time step
+scales with) is `h`. So a flat cell of a fine ratio, or a thin one, is bad as well, and
+one number still orders the cells, decides which are bad and measures their excess.
+Without either threshold the score is the aspect ratio and every step below is the one
+it was (the same flips and moves to the bit; `tet-repair-v1` and `-v2` agree).
+
+Everything below that says "ratio" means the score.
+
+With `region` (cell indices) only those cells, grown by `rings` rings of node neighbours
+(default 1), may change: no flip replaces a cell outside, and no node moves -- in the
+move or the joint pass -- that has a cell outside round it. The cells a flip makes inside
+the region are inside it.
+
+With `no_worse` a node move is taken only when the worst score round the node does not
+rise. The move's objective is the total excess (so one cell that cannot improve does not
+block the rest), which can trade one cell for another; `no_worse` forbids the trade.
+
 ## The rule
 
 1. **Padding.** With `padding` given, a bad cell of no volume (`|V| <= 1e-9 L³`, `L`
@@ -82,7 +105,7 @@ functions. Arrays travel as `.npy` files: `points` `(n, 3)` f64; `tets` `(m, 4)`
 `density` `(m)`, `fixed` `(n)` (0/1) non-negative integers; optional `layer`
 `(k, 3)`. The outputs are `points.npy`, `tets.npy` (int64, the live cells in
 order: the input's survivors, then the cells flips made), `density.npy` (int64)
-and `report.json` (`method_version` `tet-repair-v1`, the build identity, the
+and `report.json` (`method_version` `tet-repair-v2`, the build identity, the
 parameters, counts, the repair report — cells bad before, cells given to the
 padding, each flip, each node moved, cells inverted and over the limit after, the
 worst ratio after, the padding not counted — and wall times).
