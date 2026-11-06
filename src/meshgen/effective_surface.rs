@@ -112,7 +112,8 @@ fn point_triangle_distance(p: Vec3, t: &[Vec3; 3]) -> f64 {
 // Returns: Accept (proved), Reject (a point of `t` is proved farther than `delta`), or Unknown (the budget ran out).
 // Side effects: None.
 // Notes: The distance to one convex target triangle is convex, so over a sub-triangle it peaks at a
-//   corner: Accept the sub-triangle when one target is within delta of all three corners, Reject
+//   corner: Accept the sub-triangle when one target is within delta of all three corners, or when
+//   its centroid's distance to the union plus its radius is (the distance is 1-Lipschitz); Reject
 //   when the lower bound of its centroid's distance to every target exceeds delta, else split at
 //   the longest edge (ties by corner order) and recurse. The f64 distance carries a relative and an absolute
 //   margin scaled by the triangle's own size, so a rounding error widens the bracket and can only
@@ -154,6 +155,14 @@ pub fn certify_triangle(t: [Vec3; 3], targets: &[[Vec3; 3]], delta: f64, budget:
         let d_lo = d * (1.0 - 1e-12) - margin;
         if d_lo > delta {
             return Certificate::Reject;
+        }
+        // The Lipschitz bound: every point is within d(c) + rho of the union of the targets. It is
+        // what certifies a face lying across the shared edge of two targets - no single target
+        // holds all three corners of a sub-triangle straddling it until the split is vanishingly
+        // small (a1's mesh against its frozen effective surface: 19 faces UNKNOWN without it).
+        let rho = tri.iter().map(|v| norm(v.sub(c))).fold(0.0f64, f64::max);
+        if d * (1.0 + 1e-12) + margin + rho * (1.0 + 1e-12) + margin <= delta {
+            continue;
         }
         spent += 1;
         if spent > budget {

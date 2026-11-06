@@ -338,6 +338,15 @@ pub fn contract_path(delivered: &Path) -> PathBuf {
     delivered.with_file_name(format!("{stem}_contract.vtu"))
 }
 
+// AI-FUNC-SUMMARY: A file beside the delivered volume named `<stem><suffix>` (e.g. `_effective.stl`, contracts §5.1); returns the path; side effects: none.
+pub fn sibling_path(delivered: &Path, suffix: &str) -> PathBuf {
+    let stem = delivered
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    delivered.with_file_name(format!("{stem}{suffix}"))
+}
+
 // AI-FUNC-SUMMARY:
 // Purpose: The size-WARN gate (SPEC §3 / PLAN §14): warn before a run when
 //   `snapshots: all` is combined with an estimate above 5 M tets.

@@ -60,6 +60,7 @@ pub fn verify_file(
     delivered: bool,
     fidelity_path: Option<&Path>,
     inp_path: Option<&Path>,
+    effective_path: Option<&Path>,
 ) -> Result<VerifyReport> {
     let doc = load_vtu(input)?;
     doc.validate()?;
@@ -106,7 +107,18 @@ pub fn verify_file(
     }
     let inputs: Vec<Vec<[crate::types::Vec3; 3]>> =
         options.surfaces.iter().map(|c| c.tris.clone()).collect();
-    let mut report = verify_with_options(&doc, gates, options);
+    // The frozen effective surface a feature-envelope mesh names (contracts §5.1), hashed here so
+    // the check compares the file it was given with the one the mesh was built on.
+    let effective = match effective_path {
+        Some(path) => {
+            let (sha256, _) = crate::io::hash::sha256_file(path)?;
+            let mesh = crate::io::stl::load_stl(path)?;
+            let tris = mesh.faces.iter().map(|f| [mesh.vertices[f.a], mesh.vertices[f.b], mesh.vertices[f.c]]).collect();
+            Some(crate::meshgen::verify::EffectiveInput { sha256, tris })
+        }
+        None => None,
+    };
+    let mut report = crate::meshgen::verify::verify_with_effective(&doc, gates, options, effective.as_ref());
     report.input = input.to_string_lossy().to_string();
     if let Some(p) = fidelity_path {
         let comparison = fidelity_doc(&doc, &report, &inputs);
@@ -289,6 +301,7 @@ impl Pipeline for MeshVerifyPipeline {
             p.delivered,
             p.fidelity_vtu.as_deref().map(Path::new),
             p.inp.as_deref().map(Path::new),
+            p.effective_surface.as_deref().map(Path::new),
         )?;
         if !report.passed() {
             return Err(RustMsptError::InvalidMesh(format!(

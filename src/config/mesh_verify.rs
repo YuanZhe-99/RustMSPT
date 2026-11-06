@@ -102,6 +102,10 @@ pub struct MeshVerifyParams {
     /// `mesh-render`. Needs `surfaces:`.
     #[serde(default)]
     pub fidelity_vtu: Option<String>,
+    /// The frozen effective surface a feature-envelope mesh was built on (`<stem>_effective.stl`,
+    /// contracts §5.1). [V13] fails such a mesh when this is missing or hashes differently.
+    #[serde(default)]
+    pub effective_surface: Option<String>,
     /// The companion Abaqus INP `mesh` wrote beside the mesh (S11). Supplying it turns [V10]'s
     /// INP-to-VTU cross-check on; it reads the contract document's tables, so point `input` at
     /// the `_contract.vtu`.

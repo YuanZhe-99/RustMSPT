@@ -848,6 +848,30 @@ pub fn verify_with_options(
     gates: &VerifyGates,
     options: VerifyOptions,
 ) -> VerifyReport {
+    verify_with_effective(doc, gates, options, None)
+}
+
+/// The frozen effective surface a feature-envelope mesh names (contracts §5.1): its file's
+/// SHA-256 as the caller computed it, and its triangles.
+#[derive(Debug, Clone)]
+pub struct EffectiveInput {
+    pub sha256: String,
+    pub tris: Vec<[Vec3; 3]>,
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: `verify_with_options` with the frozen effective surface a feature-envelope mesh names, when the caller has it.
+// Inputs: the document, the gates, the options, and the effective surface (None: not supplied).
+// Returns: VerifyReport.
+// Side effects: None.
+// Notes: [V13] fails a document that names an effective surface (`EffectiveSurfaceSha256`) when
+//   none is supplied or the supplied one's hash differs; a missing target is never skipped into a pass.
+pub fn verify_with_effective(
+    doc: &VtuDoc,
+    gates: &VerifyGates,
+    options: VerifyOptions,
+    effective: Option<&EffectiveInput>,
+) -> VerifyReport {
     let view = MeshView::new(doc);
     let cap = gates.max_items_per_section;
     let options_inp = options.inp.clone();
@@ -964,7 +988,7 @@ pub fn verify_with_options(
                     )
                 } else {
                     let start = std::time::Instant::now();
-                    let out = check_v13(&view, face_owners, &options.surfaces, gates, cap, v13_fidelity);
+                    let out = check_v13(&view, face_owners, &options.surfaces, gates, cap, v13_fidelity, effective);
                     if timing {
                         eprintln!("[VERIFY-TIME] V13 {:.2}s", start.elapsed().as_secs_f64());
                     }
@@ -4978,6 +5002,7 @@ fn check_v13(
     gates: &VerifyGates,
     cap: usize,
     export: &mut Vec<FaceFidelity>,
+    effective: Option<&EffectiveInput>,
 ) -> VerifySection {
     let mut s = VerifySection::new("V13", "Interface fidelity");
     // Contracts §5.1: under the feature-envelope profile the exact rows are reported, not gated;
@@ -6045,6 +6070,7 @@ fn check_v13(
     if envelope {
         let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
         check_envelope(view, &boundary, surfaces, &per_component, delta, &mut s, cap);
+        check_effective(view, &boundary, effective, &mut s, cap);
     }
     export.extend(boundary.iter().map(|f| FaceFidelity {
         nodes: f.nodes,
@@ -6055,6 +6081,87 @@ fn check_v13(
         centroid: f.centroid,
     }));
     s
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Contracts §5.1: the frozen effective surface a feature-envelope mesh names - is it the one supplied, and is the mesh's material boundary on it?
+// Inputs: the view, the material-boundary faces, the supplied effective surface (or None), the section and the item cap.
+// Returns: nothing; pushes metrics and items into `s`.
+// Side effects: None beyond `s`.
+// Notes: The document carries the effective surface's SHA-256 as 64 hex bytes
+//   (`EffectiveSurfaceSha256`). Not supplied, or a different hash, FAILs - a missing target is
+//   never skipped into a pass. Supplied and matching, every boundary face is certified within the
+//   stamped weld quantum (`EffectiveWeld`, invariant M1) of it: the first landing moves no node off
+//   `G_eff` (numerics §6A `δ_move = 0`) and S8 cuts facets coplanar within the quantum as one plane
+//   (a1: 55 faces bent across such a crease by up to that width while every corner was 7e-9 from
+//   it), so a face farther off is evidence S3-S9 meshed something else.
+fn check_effective(view: &MeshView, boundary: &[BoundaryFace], effective: Option<&EffectiveInput>, s: &mut VerifySection, cap: usize) {
+    use crate::meshgen::effective_surface::{certify_triangle, Certificate};
+    use rayon::prelude::*;
+    let named: Vec<u8> = match view.doc.field_data.iter().find(|a| a.name == "EffectiveSurfaceSha256").map(|a| &a.data) {
+        Some(crate::io::vtu::ArrayData::U8(bytes)) => bytes.clone(),
+        _ => return,
+    };
+    let named = String::from_utf8_lossy(&named).to_string();
+    let Some(eff) = effective else {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.effective_missing", format!("the mesh was built on the effective surface {named}; pass it as `effective_surface:` to verify against it")), cap);
+        return;
+    };
+    if eff.sha256 != named {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.effective_mismatch", format!("the supplied effective surface hashes to {}, the mesh names {named}", eff.sha256)), cap);
+        return;
+    }
+    let index = TriIndex::build(eff.tris.clone());
+    // The stamped weld quantum (invariant M1): S8 cuts effective facets coplanar within it as one
+    // plane, so a face may bend across such a crease by that much. Unstated, 1e-6 of the diagonal.
+    let tol = field_f64(view.doc, "EffectiveWeld").first().copied().filter(|w| *w > 0.0).unwrap_or(1e-6 * view.diag);
+    s.metric("effective_tolerance", tol);
+    let pad = Vec3::new(tol, tol, tol);
+    let pts = &view.doc.points;
+    let answers: Vec<Certificate> = boundary
+        .par_iter()
+        .map(|f| {
+            let t = [pts[f.nodes[0]], pts[f.nodes[1]], pts[f.nodes[2]]];
+            let lo = Vec3::new(t[0].x.min(t[1].x).min(t[2].x), t[0].y.min(t[1].y).min(t[2].y), t[0].z.min(t[1].z).min(t[2].z));
+            let hi = Vec3::new(t[0].x.max(t[1].x).max(t[2].x), t[0].y.max(t[1].y).max(t[2].y), t[0].z.max(t[1].z).max(t[2].z));
+            // A verification budget, not a per-candidate one: this runs once per face, and a face
+            // bent across a coplanar-merged crease to ~90 % of the quantum needs a fine split.
+            certify_triangle(t, &index.within(lo.sub(pad), hi.add(pad)), tol, 1 << 20)
+        })
+        .collect();
+    let off = answers.iter().filter(|a| **a != Certificate::Accept).count();
+    s.metric("effective_faces_on", (answers.len() - off) as f64);
+    s.metric("effective_faces_off", off as f64);
+    // How far off: the largest corner distance among the faces not on it, against the diagonal.
+    let worst = boundary
+        .iter()
+        .zip(&answers)
+        .filter(|(_, a)| **a != Certificate::Accept)
+        .flat_map(|(f, _)| f.nodes.iter().map(|n| index.nearest(pts[*n]).map(|(d, _)| d).unwrap_or(f64::INFINITY)).collect::<Vec<_>>())
+        .fold(0.0f64, f64::max);
+    s.metric("effective_off_corner_max", worst);
+    let sag = boundary
+        .iter()
+        .zip(&answers)
+        .filter(|(_, a)| **a != Certificate::Accept)
+        .flat_map(|(f, _)| {
+            let t = [pts[f.nodes[0]], pts[f.nodes[1]], pts[f.nodes[2]]];
+            [t[0].add(t[1]).scale(0.5), t[1].add(t[2]).scale(0.5), t[2].add(t[0]).scale(0.5), t[0].add(t[1]).add(t[2]).scale(1.0 / 3.0)]
+                .map(|q| index.nearest(q).map(|(d, _)| d).unwrap_or(f64::INFINITY))
+        })
+        .fold(0.0f64, f64::max);
+    s.metric("effective_off_sag_max", sag);
+    for (f, a) in boundary.iter().zip(&answers) {
+        if *a != Certificate::Accept {
+            let mut item = VerifyItem::bare(Severity::Fail, "V13.effective_off_face", format!("a material-boundary face of component {} is not on the effective surface", f.component + 1));
+            item.point_ids.extend(f.nodes.iter().map(|n| *n as i64));
+            item.coordinates.push(f.centroid);
+            s.push(item, cap);
+        }
+    }
+    if off > 0 {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.effective_off", format!("{off} material-boundary face(s) are not on the frozen effective surface the mesh names - S3-S9 meshed something else")), cap);
+    }
 }
 
 // AI-FUNC-SUMMARY:
@@ -6877,6 +6984,29 @@ mod tests {
         assert_eq!(metric(&loose, "envelope_faces_rejected"), 0.0);
         assert_eq!(metric(&loose, "envelope_faces_unknown"), 0.0);
         assert!(metric(&loose, "envelope_faces_certified") > 0.0);
+    }
+
+    /// Contracts §5.1: a mesh naming a frozen effective surface is checked against that surface and
+    /// no other - missing or hashed differently fails, the right one finds every face on it.
+    #[test]
+    fn a_named_effective_surface_must_be_supplied_and_match() {
+        let surface = slab(0.10);
+        let mut doc = fidelity_block(|_, layer| layer == 0);
+        doc.field_data.push(DataArray::scalar("FidelityProfile", ArrayData::I32(vec![1])));
+        doc.field_data.push(DataArray::scalar("FidelityDelta", ArrayData::F64(vec![0.02])));
+        doc.field_data.push(DataArray::scalar("EffectiveSurfaceSha256", ArrayData::U8(b"abc".to_vec())));
+        let run = |effective: Option<&EffectiveInput>| {
+            let options = VerifyOptions { expected_stage: None, delivered: false, inp: None, surfaces: vec![surface.clone()] };
+            verify_with_effective(&doc, &VerifyGates::default(), options, effective).section("V13").cloned().unwrap()
+        };
+        assert!(run(None).fired.contains("V13.effective_missing"));
+        let wrong = EffectiveInput { sha256: "xyz".to_string(), tris: surface.tris.clone() };
+        assert!(run(Some(&wrong)).fired.contains("V13.effective_mismatch"));
+        let right = EffectiveInput { sha256: "abc".to_string(), tris: surface.tris.clone() };
+        let ok = run(Some(&right));
+        assert!(!ok.fired.contains("V13.effective_off"), "items: {:?}", ok.items);
+        assert_eq!(metric(&ok, "effective_faces_off"), 0.0);
+        assert!(metric(&ok, "effective_faces_on") > 0.0);
     }
 
     /// MG-02: `good_cube.vtu`'s two interface triangles run through a unit cube with every corner
