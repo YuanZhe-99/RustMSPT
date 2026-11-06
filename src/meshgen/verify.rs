@@ -857,6 +857,9 @@ pub fn verify_with_options(
 pub struct EffectiveInput {
     pub sha256: String,
     pub tris: Vec<[Vec3; 3]>,
+    /// The frozen reference (`<stem>_reference.stl`) the effective surface was simplified from,
+    /// when supplied: its hash and triangles.
+    pub reference: Option<(String, Vec<[Vec3; 3]>)>,
 }
 
 // AI-FUNC-SUMMARY:
@@ -6084,6 +6087,65 @@ fn check_v13(
 }
 
 // AI-FUNC-SUMMARY:
+// Purpose: Numerics §6A, checked independently: the frozen effective surface within the profile's bound of the frozen reference it was simplified from, both ways.
+// Inputs: the view, the supplied effective surface (with its reference, when given), the section and the item cap.
+// Returns: nothing; pushes metrics and items into `s`.
+// Side effects: None beyond `s`.
+// Notes: The document names the reference by hash (`ReferenceSurfaceSha256`); not supplied or a
+//   different hash FAILs. Supplied and matching, every effective triangle is certified within
+//   `FidelityDelta` of the reference and every reference triangle within it of the effective one -
+//   the simplifier certified each collapse the same way, but this recomputes the whole surface
+//   from the files, so a defect in the simplifier's bookkeeping (its per-face sources) cannot pass.
+fn check_reference(view: &MeshView, eff: &EffectiveInput, s: &mut VerifySection, cap: usize) {
+    use crate::meshgen::effective_surface::{certify_triangle, Certificate};
+    use rayon::prelude::*;
+    let named = match view.doc.field_data.iter().find(|a| a.name == "ReferenceSurfaceSha256").map(|a| &a.data) {
+        Some(crate::io::vtu::ArrayData::U8(bytes)) => String::from_utf8_lossy(bytes).to_string(),
+        _ => return,
+    };
+    let Some((sha, reference)) = &eff.reference else {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.reference_missing", format!("the effective surface was simplified from the reference {named}; pass it as `reference_surface:`")), cap);
+        return;
+    };
+    if *sha != named {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.reference_mismatch", format!("the supplied reference hashes to {sha}, the mesh names {named}")), cap);
+        return;
+    }
+    let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
+    let one_way = |from: &[[Vec3; 3]], to: &[[Vec3; 3]]| -> (usize, usize) {
+        let index = TriIndex::build(to.to_vec());
+        let pad = Vec3::new(delta, delta, delta);
+        let answers: Vec<Certificate> = from
+            .par_iter()
+            .map(|t| {
+                let lo = Vec3::new(t[0].x.min(t[1].x).min(t[2].x), t[0].y.min(t[1].y).min(t[2].y), t[0].z.min(t[1].z).min(t[2].z));
+                let hi = Vec3::new(t[0].x.max(t[1].x).max(t[2].x), t[0].y.max(t[1].y).max(t[2].y), t[0].z.max(t[1].z).max(t[2].z));
+                certify_triangle(*t, &index.within(lo.sub(pad), hi.add(pad)), delta, 1 << 16)
+            })
+            .collect();
+        (answers.iter().filter(|a| **a == Certificate::Reject).count(), answers.iter().filter(|a| **a == Certificate::Unknown).count())
+    };
+    let (er, eu) = one_way(&eff.tris, reference);
+    let (rr, ru) = one_way(reference, &eff.tris);
+    s.metric("reference_effective_rejected", er as f64);
+    s.metric("reference_effective_unknown", eu as f64);
+    s.metric("reference_reference_rejected", rr as f64);
+    s.metric("reference_reference_unknown", ru as f64);
+    if er + eu + rr + ru > 0 {
+        s.push(
+            VerifyItem::bare(
+                Severity::Fail,
+                "V13.reference_bound",
+                format!(
+                    "the effective surface is not proved within {delta:.3e} of its reference: {er} effective triangle(s) rejected and {eu} undecided, {rr} reference triangle(s) rejected and {ru} undecided"
+                ),
+            ),
+            cap,
+        );
+    }
+}
+
+// AI-FUNC-SUMMARY:
 // Purpose: Contracts §5.1: the frozen effective surface a feature-envelope mesh names - is it the one supplied, and is the mesh's material boundary on it?
 // Inputs: the view, the material-boundary faces, the supplied effective surface (or None), the section and the item cap.
 // Returns: nothing; pushes metrics and items into `s`.
@@ -6134,6 +6196,7 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<
             certify_triangle(t, &index.within(lo.sub(pad), hi.add(pad)), tol, 1 << 20)
         })
         .collect();
+    check_reference(view, eff, s, cap);
     let off = answers.iter().filter(|a| **a != Certificate::Accept).count();
     s.metric("effective_faces_on", (answers.len() - off) as f64);
     s.metric("effective_faces_off", off as f64);
@@ -7025,13 +7088,26 @@ mod tests {
             verify_with_effective(&doc, &VerifyGates::default(), options, effective).section("V13").cloned().unwrap()
         };
         assert!(run(None).fired.contains("V13.effective_missing"));
-        let wrong = EffectiveInput { sha256: "xyz".to_string(), tris: surface.tris.clone() };
+        let wrong = EffectiveInput { sha256: "xyz".to_string(), tris: surface.tris.clone(), reference: None };
         assert!(run(Some(&wrong)).fired.contains("V13.effective_mismatch"));
-        let right = EffectiveInput { sha256: "abc".to_string(), tris: surface.tris.clone() };
+        let right = EffectiveInput { sha256: "abc".to_string(), tris: surface.tris.clone(), reference: None };
         let ok = run(Some(&right));
         assert!(!ok.fired.contains("V13.effective_off"), "items: {:?}", ok.items);
         assert_eq!(metric(&ok, "effective_faces_off"), 0.0);
         assert!(metric(&ok, "effective_faces_on") > 0.0);
+        // The reference it was simplified from: named, it must be supplied; supplied, the effective
+        // surface must be proved within the bound of it.
+        doc.field_data.push(DataArray::scalar("ReferenceSurfaceSha256", ArrayData::U8(b"ref".to_vec())));
+        let run = |effective: &EffectiveInput| {
+            let options = VerifyOptions { expected_stage: None, delivered: false, inp: None, surfaces: vec![surface.clone()] };
+            verify_with_effective(&doc, &VerifyGates::default(), options, Some(effective)).section("V13").cloned().unwrap()
+        };
+        assert!(run(&right).fired.contains("V13.reference_missing"));
+        let same = EffectiveInput { reference: Some(("ref".to_string(), surface.tris.clone())), ..right.clone() };
+        assert!(!run(&same).fired.contains("V13.reference_bound"));
+        let shifted: Vec<[Vec3; 3]> = surface.tris.iter().map(|t| t.map(|p| p.add(Vec3::new(0.0, 0.0, 0.05)))).collect();
+        let far = EffectiveInput { reference: Some(("ref".to_string(), shifted)), ..right.clone() };
+        assert!(run(&far).fired.contains("V13.reference_bound"));
     }
 
     /// MG-02: `good_cube.vtu`'s two interface triangles run through a unit cube with every corner

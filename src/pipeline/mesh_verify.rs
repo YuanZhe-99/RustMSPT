@@ -61,6 +61,7 @@ pub fn verify_file(
     fidelity_path: Option<&Path>,
     inp_path: Option<&Path>,
     effective_path: Option<&Path>,
+    reference_path: Option<&Path>,
 ) -> Result<VerifyReport> {
     let doc = load_vtu(input)?;
     doc.validate()?;
@@ -114,7 +115,15 @@ pub fn verify_file(
             let (sha256, _) = crate::io::hash::sha256_file(path)?;
             let mesh = crate::io::stl::load_stl(path)?;
             let tris = mesh.faces.iter().map(|f| [mesh.vertices[f.a], mesh.vertices[f.b], mesh.vertices[f.c]]).collect();
-            Some(crate::meshgen::verify::EffectiveInput { sha256, tris })
+            let reference = match reference_path {
+                Some(r) => {
+                    let (rsha, _) = crate::io::hash::sha256_file(r)?;
+                    let rmesh = crate::io::stl::load_stl(r)?;
+                    Some((rsha, rmesh.faces.iter().map(|f| [rmesh.vertices[f.a], rmesh.vertices[f.b], rmesh.vertices[f.c]]).collect()))
+                }
+                None => None,
+            };
+            Some(crate::meshgen::verify::EffectiveInput { sha256, tris, reference })
         }
         None => None,
     };
@@ -302,6 +311,7 @@ impl Pipeline for MeshVerifyPipeline {
             p.fidelity_vtu.as_deref().map(Path::new),
             p.inp.as_deref().map(Path::new),
             p.effective_surface.as_deref().map(Path::new),
+            p.reference_surface.as_deref().map(Path::new),
         )?;
         if !report.passed() {
             return Err(RustMsptError::InvalidMesh(format!(

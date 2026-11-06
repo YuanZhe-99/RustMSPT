@@ -106,6 +106,10 @@ pub struct MeshVerifyParams {
     /// contracts §5.1). [V13] fails such a mesh when this is missing or hashes differently.
     #[serde(default)]
     pub effective_surface: Option<String>,
+    /// The frozen reference that effective surface was simplified from (`<stem>_reference.stl`):
+    /// [V13] re-certifies one against the other within the profile's bound, both ways.
+    #[serde(default)]
+    pub reference_surface: Option<String>,
     /// The companion Abaqus INP `mesh` wrote beside the mesh (S11). Supplying it turns [V10]'s
     /// INP-to-VTU cross-check on; it reads the contract document's tables, so point `input` at
     /// the `_contract.vtu`.

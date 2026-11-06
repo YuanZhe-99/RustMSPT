@@ -538,6 +538,7 @@ impl MeshGenPipeline {
         // otherwise `RUSTMSPT_EFF_DIAG` only prints what it would do.
         let effective = p.fidelity.strategy.is_some();
         let mut effective_sha: Option<String> = None;
+        let mut reference_sha: Option<String> = None;
         if effective || std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
             let started = Instant::now();
             let mut ids: std::collections::BTreeMap<(Vec<i32>, Vec<i8>, bool), u32> = std::collections::BTreeMap::new();
@@ -586,6 +587,24 @@ impl MeshGenPipeline {
                 );
                 // Frozen beside the delivered mesh in model units, and named by hash in it
                 // (contracts §5.1), so the verifier checks the mesh against this surface and no other.
+                // The reference too, as S2b left it (contracts §5.1, numerics §6A): the verifier
+                // re-certifies G_eff against it independently of the simplifier's own certificate.
+                {
+                    let frozen = crate::meshgen::snapshot::sibling_path(output_path, "_reference.stl");
+                    let soup = Mesh {
+                        vertices: clipped.vertices.iter().map(|v| output_domain_min.add(v.scale(domain_diag))).collect(),
+                        faces: clipped.faces.iter().map(|f| crate::types::Triangle { a: f.nodes[0], b: f.nodes[1], c: f.nodes[2] }).collect(),
+                    };
+                    if let Some(dir) = frozen.parent() {
+                        if !dir.as_os_str().is_empty() {
+                            std::fs::create_dir_all(dir)?;
+                        }
+                    }
+                    crate::io::save_stl(&frozen, &soup, "reference")?;
+                    let (sha, _) = crate::io::hash::sha256_file(&frozen)?;
+                    println!("[LS-2] reference surface frozen: {} (sha256 {sha})", frozen.display());
+                    reference_sha = Some(sha);
+                }
                 let frozen = crate::meshgen::snapshot::sibling_path(output_path, "_effective.stl");
                 let mut used: Vec<usize> = eff.faces.iter().flat_map(|t| t.iter().map(|x| *x as usize)).collect();
                 used.sort_unstable();
@@ -1786,9 +1805,12 @@ impl MeshGenPipeline {
         // Contracts §5.1: a feature-envelope mesh says so, with its bound in model units, so the
         // verifier gates it on the two-sided certificate rather than on exact containment.
         if p.fidelity.strategy.is_some() {
-            doc.field_data.retain(|a| a.name != "FidelityProfile" && a.name != "FidelityDelta" && a.name != "EffectiveSurfaceSha256" && a.name != "EffectiveWeld");
+            doc.field_data.retain(|a| a.name != "FidelityProfile" && a.name != "FidelityDelta" && a.name != "EffectiveSurfaceSha256" && a.name != "EffectiveWeld" && a.name != "ReferenceSurfaceSha256");
             if let Some(sha) = &effective_sha {
                 doc.field_data.push(crate::io::vtu::DataArray::scalar("EffectiveSurfaceSha256", crate::io::vtu::ArrayData::U8(sha.as_bytes().to_vec())));
+                if let Some(r) = &reference_sha {
+                    doc.field_data.push(crate::io::vtu::DataArray::scalar("ReferenceSurfaceSha256", crate::io::vtu::ArrayData::U8(r.as_bytes().to_vec())));
+                }
                 // Invariant M1's weld quantum in model units: S8 treats effective facets coplanar
                 // within it as one plane, so a cut face is on the effective surface to this width.
                 doc.field_data.push(crate::io::vtu::DataArray::scalar("EffectiveWeld", crate::io::vtu::ArrayData::F64(vec![0.1 * eps * domain_diag])));
