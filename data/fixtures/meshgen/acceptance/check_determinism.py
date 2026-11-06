@@ -11,6 +11,11 @@ mesh - the config hash and the output paths, which differ because the output dir
         [--out table.txt] [cases...]
 
 Prints one row per case and exits non-zero on any mismatch.
+
+Plan GK-3 (cross-device determinism): `--threads N` re-runs at N workers instead of 1, and
+`--accel cpu|gpu|auto` re-runs under `RUSTMSPT_ACCELERATION` - with a binary built with
+`--features gpu` (`RUSTMSPT_BIN`), `--accel cpu` against a GPU-default reference checks that
+the GPU proposals never change the mesh. The re-run directory is `<path>.t<N>[.<accel>]`.
 """
 import argparse
 import hashlib
@@ -50,11 +55,13 @@ def main():
     ap.add_argument("work")
     ap.add_argument("--path", default="gated", choices=["gated"])
     ap.add_argument("--out")
+    ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--accel", choices=["cpu", "gpu", "auto"])
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
 
     src = os.path.join(os.path.abspath(args.work), args.path)
-    dst = src + ".t1"
+    dst = src + ".t{}".format(args.threads) + ("." + args.accel if args.accel else "")
     os.makedirs(dst, exist_ok=True)
     cases = args.cases or sorted(
         f[:-5] for f in os.listdir(src) if f.endswith(".yaml") and not f.endswith("_verify.yaml")
@@ -70,8 +77,10 @@ def main():
         cfg = os.path.join(dst, case + ".yaml")
         with open(cfg, "w") as f:
             f.write(one)
-        run = subprocess.run([BIN, "mesh", "--config", cfg], env={**env, "RAYON_NUM_THREADS": "1"},
-                             capture_output=True, text=True)
+        rerun = {**env, "RAYON_NUM_THREADS": str(args.threads)}
+        if args.accel:
+            rerun["RUSTMSPT_ACCELERATION"] = args.accel
+        run = subprocess.run([BIN, "mesh", "--config", cfg], env=rerun, capture_output=True, text=True)
         verdicts = []
         for many, single in zip(outputs(text), outputs(one)):
             if not (os.path.exists(many) and os.path.exists(single)):
@@ -85,7 +94,7 @@ def main():
         print(f"{case:5s} " + "  ".join(f"{v[0]:4s} {v[1]}" for v in verdicts), flush=True)
     if args.out:
         with open(args.out, "w") as f:
-            f.write(f"# R-P2, {args.path} path: default worker count against RAYON_NUM_THREADS=1\n")
+            f.write(f"# R-P2, {args.path} path: default run against RAYON_NUM_THREADS={args.threads}" + (f", RUSTMSPT_ACCELERATION={args.accel}" if args.accel else "") + "\n")
             f.write("# case  delivered-volume  contract-document  inp  (sha256 prefix, run-naming lines excluded)\n")
             for case, verdicts, _ in rows:
                 f.write(f"{case:5s} " + "  ".join(f"{v[0]} {v[1]}" for v in verdicts) + "\n")

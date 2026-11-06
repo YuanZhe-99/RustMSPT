@@ -169,7 +169,7 @@ cargo run --release -- mesh-verify \
 | `p1/` | 一块金属体与其中十个气孔，单位毫米（最大气孔有 0.35 µm 的细颈）；气孔优先级 0 高于金属体的 1，定义域为金属体包围盒外扩 2 %。为此 CASES 条目支持 `(路径, 优先级)` 与 `domain` 覆盖。 |
 | `render_focus.py <work> <case>` | 同一相机下输入 STL 与输出材料边界并排，输出按偏离着色；缺陷聚类、排序并以正视/斜视渲染（R9）。输入包围盒严格位于另一组分包围盒内的组分（金属体中的气孔、球内的立方体）在总览中被挡住，因此每个这样的组分另有自己的输入/输出/叠加两角视图；若有多个，另加一张去掉外部组分的合并视图。 |
 | `run_reference.py` | 三个参考算例，按参考工具自身的背景网格与分段层级运行；报告单元比与 P3。自计划 M-3.2 起只有一条 S8 路径。每个算例的 `mesh-verify` 与下一个算例的网格生成重叠。 |
-| `check_determinism.py <work> --path P [--out table]` | 矩阵上的 R-P2：每个算例在 `RAYON_NUM_THREADS=1` 下重跑，按 SHA-256 比较交付文件与契约文件（排除标识运行的行）。表格：`determinism_{gated,default,reference}.txt`。 |
+| `check_determinism.py <work> --path P [--threads N] [--accel cpu|gpu|auto] [--out table]` | 矩阵上的 R-P2：每个算例在 `RAYON_NUM_THREADS=1` 下重跑，按 SHA-256 比较交付文件与契约文件（排除标识运行的行）。表格：`determinism_{gated,default,reference}.txt`。 `--threads N` 改为在 N 个线程下重跑，`--accel cpu|gpu|auto` 通过 `RUSTMSPT_ACCELERATION` 指定后端（计划 GK-3）：`RUSTMSPT_BIN` 指向 `--features gpu` 二进制时，以 GPU 跑的矩阵对比 `--accel cpu --threads 8` 的重跑，可验证 GPU 提议从不改变网格——a4、a9 逐字节一致（2026-11-06，Iris Plus 655 / Vulkan：a4 549,250 条首射线中 549,044 条在设备上得证书）。 |
 | `p2_equal_fidelity.py <work> [--out table]` | M-1.4：默认路径达到门控路径贴面比例所需 `h` 下的单元数（`h_max_frac`、`h_min_frac`、`eps_frac` 一起减半），在尺寸叶子预算或 2 GB 处停止。表格：`p2_equal_fidelity.md`。 |
 | `node_dump.py <contract.vtu> <node>` | 单个节点的坐标、`constraint_kind`、`node_origin`，以及所有相邻四面体的区域集、来源、`parent_cell`、`escalation_reason`、`plc_path`（后三者需要网格化时设置 `RUSTMSPT_CUT_DIAG=1`）。 |
 
