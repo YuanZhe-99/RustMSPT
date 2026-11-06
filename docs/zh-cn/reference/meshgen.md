@@ -51,8 +51,8 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `CoplanarSegmentPoint` / `construct_coplanar_segment_intersection` | `src/meshgen/predicates.rs:244/384` | 冻结 C3 仿射线段交点；检查两条定义边的稳定比并保留 DD 排序比值。 |
 | `construct_three_triangle_intersection` | `src/meshgen/predicates.rs:631` | 冻结 C2 局部坐标 Cramer 构造；升级时完全以 DD 重算。 |
 | `EdgeId` / `EdgeId::new` / `IsectProv` / `SegKey` / `SegKey::new` | `src/meshgen/arrange.rs:29/33/44/52/61` | 规范 `EdgeTri`/`EdgeEdge`/`TriTriTri` 与线段身份。 |
-| `near_coplanar` | `src/meshgen/arrange.rs:3221` | 在三角形对测试处执行不变式 M1：两个三角形（同一剖分中的相邻者除外）平面夹角在 0.8° 内且各顶点距对方平面不超过焊接量子 `q = 0.1 eps` 时按共面叠加处理（更粗、至 `eps` 的近重合仍归 C7）；float32 旋转无法使贴合的接触面保持精确共面（计划 M-2.6）。 |
 | `CoincidenceCase` / 策略方法 / `CoincidenceEntity` / `CoincidenceEvent` | `src/meshgen/arrange.rs:73/88/97/105/112` | C1-C10 类型化分类、排序实体/构件与冻结拒绝/警告语义。 |
+| `near_coplanar` | `src/meshgen/arrange.rs:3221` | 在三角形对测试处执行不变式 M1：两个三角形（同一剖分中的相邻者除外）平面夹角在 0.8° 内且各顶点距对方平面不超过焊接量子 `q = 0.1 eps` 时按共面叠加处理（更粗、至 `eps` 的近重合仍归 C7）；float32 旋转无法使贴合的接触面保持精确共面（计划 M-2.6）。 |
 | `DegradedReason` / `DegradedNeighborhood` / `ArrangedPointFeature` | `src/meshgen/arrange.rs:120/130/140` | 持久 G2-3 回退记录与焊接 C5/C6 点特征。 |
 | `ArrangeOptions` / `ArrangeOptions::new` / `with_coincidence` | `src/meshgen/arrange.rs:149/159/175` | 区域、epsilon、策略与构件表；构造器默认 `merge`。 |
 | `RegistryVertex` / `RegistrySegment` / `IntersectionRegistry` | `src/meshgen/arrange.rs:183/194/203` | 符号优先全局注册表；一个提交节点保留全部兼容溯源别名。 |
@@ -60,6 +60,7 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `ArrangementStats` | `src/meshgen/arrange.rs:243` | 候选、真相交/覆盖/接触、f64/DD/下限、特征与降级计数。 |
 | `arrange_surface` | `src/meshgen/arrange.rs:439` | 纯确定性 CPU G2-1..G2-3 路径；返回已校验诊断复形或策略/不变量错误。 |
 | `arranged_surface_to_doc` | `src/meshgen/arrange.rs:804` | 以集合面标签和 `FaceTagOrientation` 编码诊断复形；流水线暂不打标为 s02。 |
+| `clip_arranged_to_box` | `src/meshgen/arrange.rs:4789` | G2-5b 对区域做 Sutherland-Hodgman 裁剪：实体以带盒标签的面封盖，片体被裁剪为开口，曲线被裁剪。 |
 | `triangulate_parent` | `src/meshgen/arrange.rs:3855` | 受限预注册 Spade CDT；传播插入/拒绝约束错误并校验约束与铺满。 |
 | `SampleKind` / `PairClass` | `src/meshgen/gapfield.rs:48/57` | S3 采样来源（顶点/形心/最近点对/加密）与冻结的配对类别（intra / inter / solid-sheet / sheet-sheet / surface-box）。 |
 | `GapPairing` / `GapSample` / `GapSample::passes_battery` | `src/meshgen/gapfield.rs:68/81/100` | 单条对应关系、单个采样（侧、方向、`t_raw`/`t`/`t_exact`、校验位）与"全部适用检查通过"判据。 |
@@ -102,6 +103,109 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `stamp_metadata` | `src/meshgen/snapshot.rs:232` | 将完整 §2.4 元数据块打标到快照文档。 |
 | `emit_snapshot` | `src/meshgen/snapshot.rs:295` | 打标元数据，然后以普通名写出交付用的仅四面体体网格，并在其旁写出混合单元契约文档 `_contract.vtu`；返回交付文件路径。 |
 | `warn_if_large` | `src/meshgen/snapshot.rs:348` | 尺寸 WARN：`snapshots: all` + 估计 >5 M 四面体。 |
+
+### G6-1 吸附（S7）
+
+| 条目 | 源码位置 | 概述 |
+|---|---|---|
+| `SNAP_MOTION_CAP` | `src/meshgen/snap.rs:43` | `0.30`——任何被接受的移动都不超过节点最短相邻晶格边的这一比例（ARB-11）。 |
+| `SNAP_RECHECK_LOW` / `SNAP_RECHECK_HIGH` | `src/meshgen/snap.rs` | `0.025` / `0.975`——重检带：离边端点这么近的交点会提升该端点，而不是切割。 |
+| `ALTERNATING_PROJECTION_PASSES` | `src/meshgen/snap.rs:54` | `15`——退化排布曲线目标的固定趟数（ARB-2）。 |
+| `WEIGHT_CORNER` / `WEIGHT_CURVE` / `WEIGHT_SURFACE` | `src/meshgen/snap.rs` | `1e7` / `1e4` / `1e0`——以数值写出的冻结目标优先级。 |
+| `TargetKind` | `src/meshgen/snap.rs:68` | 节点被约束到什么，采用契约 `constraint_kind` 的编码：`Free` / `Surface` / `Polyline` / `Corner` / `BoxFace`。 |
+| `EdgeCrossing` | `src/meshgen/snap.rs:90` | 一个精确的边-面片交点：边、面、构件、参数 `t` 以及构造出的点。 |
+| `SnapStats` | `src/meshgen/snap.rs:105` | S7 诊断：交点、候选、按种类的吸附计数、上限截断、拒绝、提升、切割上节点、移动量。 |
+| `Snapped` | `src/meshgen/snap.rs:142` | S7 的结果：移动后的节点、逐节点约束、移动量、欠吸附列表、交点以及切割上节点集合。 |
+| `SnapOptions` | `src/meshgen/snap.rs:173` | S7 的输入：区域盒与焊接容差。 |
+| `snap_lattice` | `src/meshgen/snap.rs:1485` | 运行 S7——特征捕获、条带提升、重检趟以及最终的交点列表。 |
+| `unique_edges` | `src/meshgen/snap.rs:887` | 晶格的唯一边集合，以升序节点对表示（并行映射、并行排序、去重）。 |
+| `move_preserves_orientation` | `src/meshgen/snap.rs:957` | 精确的 ARB-10 测试：移动一个节点后，其每个相邻四面体是否仍为正定向。 |
+| `snapped_to_doc` | `src/meshgen/snap.rs:1841` | 将吸附后的晶格编码为 `s07_snapped` 快照 VTU。 |
+
+### G6-2..G6-5 切割（S8）
+
+| 条目 | 源码位置 | 概述 |
+|---|---|---|
+| `CUT_VOLUME_TOLERANCE` / `CUT_MIN_DIHEDRAL_DEG` | `src/meshgen/cut.rs` | `0.01` / `8.0`——受保护试运行的体积容差，以及 §4.4 运行期二面角下限。 |
+| `cdt_piece` | `src/meshgen/cut.rs:10290` | 用 `cdt::constrained_tets` 对一个从其质心看不是星形的封闭 §7.6 碎块做四面体化，只用它自己的节点（不添加节点，因此 J1 成立）；仅当每个四面体都能定向、且体积与该三角形集合自身体积相差在 1e-9 以内时才接受。`split_escalated_cell` 用它代替拒绝分割，调用方用它代替质心扇。 |
+| `pierces_shared_by_an_edge` | `src/meshgen/cut.rs:9929` | 共享一条边的两个面都报告、且彼此在 `[V2]` 重复节点界（`DUPLICATE_NODE_FRAC`，对角线的 1e-6）以内的穿刺条目；`curve_pierce_points`（现在接收这个界）对两个面都丢弃它们，因为这样的点位于边上，按面分别内化会产生重合的枢纽点——a3 的立方体角点距棋盘格面对角线 2.4e-8，造成 17 个重复节点（`[V2]`）以及 `[V9]` 的角点问题。真正靠近边的穿刺只由一个面报告，予以保留。 |
+| `face_on_facet_plane` | `src/meshgen/cdt.rs:4462` | 网格面是否位于某个约束面片上：每个顶点要么是该面片带宽内的面片顶点，要么是 `tol` 以内的其他节点。带宽只覆盖面片自身被吸附过的顶点；把它扩展到其他节点时，曾把沿弯折面片躺着的薄片算作覆盖该面片（a8 单元 507267 读出 1.416 的覆盖率）。供覆盖检查、`regions_by_constraint` 与界面归属使用。 |
+| `PointClassifier::restrict_to_active` | `src/meshgen/classify.rs:679` | S6 之后，使 `triangles_of` 只返回围住材料的面（S6 的 `active_face`），而内部测试仍保留所有面。S8 的面迹线和碎片裁剪不再沿埋在自相交构件自身并集内部的面切割：门控 a8 曲面贴合 98.455 -> 98.796 %，四面体 -5.8 %，链接多边形拒绝 733 -> 263。 |
+| `merge_coplanar_convex` | `src/meshgen/cdt.rs:6118` | 把每个构件中共面的相邻三角形（顶点距种子平面在焊接量子以内、法向相差在 0.8 度以内）合并为凸多边形；绝不跨越另一构件使用的边、绝不跨越被三个及以上三角形使用的边，也不在并集不再为凸时合并。这些就是 S8 追踪和裁剪的面片，因此 STL 矩形的对角线不再是网格约束（M-5.2）。 |
+| `improve_doc` | `src/meshgen/improve.rs:725` | S9（M-5.4）：在阶段 8 的契约文档上，收缩坏四面体（AR >= 10 或二面角 < 10 度）的短边，在同一材料内部做 3-2/2-3 翻转，并在约束平面内光顺节点——只在几何不移动的地方：节点可以在其带标签面所在的至多两个平面内滑动（一个平面，或输入自身三角化的一条折痕），在其盒平面内滑动，以及沿直的曲线边滑动；否则固定。每一步都保持四面体为正、星形的最差 AR 严格变好、每个面至多属于两个四面体，并保持“材料不同”等价于“面带标签”。移动是串行的，整网格扫描是并行的（`Mesh::bad_list`，按四面体缓存）；确定性。重写点、单元、逐点/逐单元数组以及面标签表（重新计算侧单元）。 |
+| `ImproveOptions` / `ImproveStats` | `src/meshgen/improve.rs:26` | S9 的目标（默认为业主的 FEM 门槛：AR < 10、二面角 >= 10 度、六趟；`weld` 是以文档单位表示的焊接量子——流水线传入 `0.1 eps`——它界定 `try_unfold` 的共面判定）及其计数（收缩、翻转、节点移动、前后的四面体与坏四面体数、最差 AR）。 |
+| `aspect_ratio` / `min_dihedral_deg` | `src/meshgen/improve.rs:59` | 门槛的度量：最长边除以最短高，并缩放使正四面体读数为 1（Abaqus 约定），以及以度为单位的最小二面角。 |
+| `Mesh::bad_list` | `src/meshgen/improve.rs` | 未达标的存活四面体及其 AR，按下标升序。每个四面体槽缓存其 AR 与门槛判定；对槽节点或节点位置的每次写入都会把受影响的四面体标为过期，只重算过期的槽（并行计算、按下标收集），所以列表与全量扫描相同。a8 的 S9 10.2 -> 6.5 s。`RUSTMSPT_TIME_STAGES` 还会打印 `[S9-TIME] move <kind>` 的耗时、尝试与成功次数。 |
+| `curve_pierce_points_grouped` | `src/meshgen/cut.rs` | 对所有锁定曲线只遍历一次晶格的 `curve_pierce_points`；每个命中带曲线下标，排序、共边重复剔除和先到先得映射按曲线分别执行，所以每张表与单曲线调用相同。取代了逐曲线遍历晶格（a8：972 条曲线，S8 中 68 s -> 0.15 s）。 |
+| `region_records` | `src/meshgen/cut.rs` | §7.4 网格化单元的 §7.5：每个子区域一条归属记录，在其最大四面体处采样（并列取下标小者）。是单元的纯函数，所以 S8 在串行组装前并行计算所有网格化单元的记录（a8 组装 16 -> 5.8 s）。 |
+| `AsmLap` | `src/meshgen/cut.rs` | 析构守卫：把耗时累加到组装循环某一分支的总计，在 `RUSTMSPT_TIME_STAGES` 下打印为 `[S8-TIME] assembly by arm`。 |
+| `TriIndex::nearest` | `src/meshgen/verify.rs` | 按网格壳层向外扩展求离点最近的三角形，在首次命中后再多查一圈即停；改为 `pub(crate)`，供 S8 只打印的 P3 分路统计使用，取代逐角点扫描全部输入三角形（a9 66 s -> 约 2 s，数值不变）。 |
+| `classify_lattice_memo / VertexMemo` | `src/meshgen/classify.rs` | 复用此前 K1 轮次在同一分类器上的逐顶点结果（按精确坐标为键，含每个实体的内外位和该顶点自身的诊断计数）的 `classify_lattice_with`；结果和统计完全相同。流水线还把 S6 分类器在各轮间只建一次，切割用的（限定活动面、合并共面片的）分类器也只建一次（仅当 `active_face` 变化时重建）。a8 第 2-4 轮顶点奇偶判定：1.8 s -> 0.05 s。`RUSTMSPT_TIME_STAGES` 下打印 `[S6-TIME]`。 |
+| `build_overlay_constraints / atomic_edge_nodes` | `src/meshgen/arrange.rs` | G2-2 叠加：接触约束、接触曲线以及每条源边上已提交的节点。注册表只建一次索引——每个三角形拥有的顶点、以及指向每条源边的（节点, 别名）对，均按注册表顺序——取代按每段曲线、每个（关系, 边）扫描整个注册表；输出不变，a9 的叠加 17 s -> 0.07 s。`[S2-TIME]` 把原来的 `registry+overlay` 拆为 `split-segments`、`near-aliases`、`registry`、`overlay`。 |
+| `Mesh::try_unfold` | `src/meshgen/improve.rs` | S9 的平坦折叠消除：一个四面体在 `tol` 以内位于同一平面，其两个面在同一曲面上带标签并共享一条边 (a, c)，且该边的环恰好由它和另一材料中共享公共顶点 q 的两个四面体组成——此时把这两个四面体换成另一条对角线——(q, a, b, d)、(q, c, b, d)——并把两条带标签的面记录移到它的另外两个面上，从而将其消除。不移动任何节点；除非环的体积守恒（非凸四边形不满足）、两个新四面体都为正、且最差 AR 严格下降，否则拒绝。a7a_r：最差 AR 5.3e7 -> 2.6e6，`[V5]` WARN -> PASS。共面指在 `ImproveOptions::weld` 以内（不变量 M1 的 `0.1 eps`，即 `merge_coplanar` 已视为同一面片的尺度）：经 float32 旋转的平面只平整到约 1e-7，仅用算术 `tol` 时 a8_r 的 AR 保持 1.1e7（现为 2.7e3）。焊接尺度的展开在各趟之后作为一次扫掠运行：若放在趟内，被移动的标签只在焊接尺度上共面，会把其节点钉住、阻止后续移动（p1 那样做 +165 个坏四面体，作为扫掠则 -43）。 |
+| `improve_doc_with` / `ApproximateInputs` | `src/meshgen/improve.rs:945` | `fidelity.mode: approximate` 下的 S9（M-4.5b）：曲面光滑处的节点（所有面法向在 `sizing.feature_angle_deg` 以内）也可以收缩和滑动——朝其曲面邻点光顺并投影回输入——其触及的每个面都保持在输入对角线的 `tolerance_frac` 以内；尖锐边、曲线与盒平面保持精确。 |
+| `InputSurface` | `src/meshgen/improve.rs:203` | 按均匀网格分桶的输入曲面（格元边长 `max(mean edge, tolerance)`）：`nearest(p, radius)` 给出半径内的最近点。 |
+| `MeshGenFidelity` / `FidelityMode` | `src/config/meshgen.rs:306` | `meshgen.fidelity: { mode: exact (default) \| approximate, tolerance_frac: 1e-3 }`——网格要贴合哪一个曲面（D-6，由用户选择）。`validate()` 拒绝 (0, 0.1) 以外的容差。 |
+| `PointClassifier::merge_coplanar` / `polygons_of` | `src/meshgen/classify.rs:655` | 按构件存储合并后的多边形（在 `restrict_to_active` 之后调用）；`polygons_of` 返回它们，若从未合并则返回三角形。内部测试仍读取三角形。 |
+| `PointClassifier::polygons_near` / `cut::polygon_query_box` | `src/meshgen/classify.rs` / `src/meshgen/cut.rs` | 包围盒与查询盒相交的多边形，按下标升序，取自 `merge_coplanar` 建立的逐构件分桶网格；`polygon_query_box` 是角点的包围盒按最长边加迹线余量膨胀后的盒。S8 的每个迹线与裁剪调用点都改为查询这些多边形，而不是整个曲面：输出不变，a4 的 S8 122 s -> 28 s。 |
+| `PointClassifier::hidden_by_precedence` | `src/meshgen/classify.rs` | 点是否位于另一个优先级严格更高（优先级数字更小，R-A4）的实体内部——那里给定实体的曲面不活动，其内外侧不起作用（同优先级互不遮挡，R-A3）。面片切分扇的侧判定在这些点上返回 None：a3r 的球穿过立方体，角点在立方体内的边界三角形曾被判为“跨越曲面但其上没有节点”——这正是 a3r 全部 74 个整胞扇的原因；现在为 0，曲面贴合 99.31 -> 99.9955 %，`[V5]` WARN -> PASS。 |
+| `orient3d_f32_certified / UNIT_ROUNDOFF_F32` | `src/meshgen/predicates.rs` | 数值规范 §6.1 的证书 G1：按 f32 GPU 内核的算法、在由 f64 转换而来的坐标上求值，并带 rev 1.4 的转换误差项（MG-09，D-13）：当 |det32| > c_flt32·perm32 + C 时返回原始 f64 点的符号 Some(sign)，否则 None（交给 CPU 精确路径）。M-7 内核将以它为参照测试；MG-09 在其下为不确定，20 万个近共面模糊测试没有证出错误符号。 |
+| `parity_f32_certified / orient3d_f32_certified_inputs` | `src/meshgen/classify.rs / src/meshgen/predicates.rs` | GK-1 的 CPU 参照：S6 沿一个方向的奇偶判定，所有 orient3d 都按证书 G1 rev 1.4 在 f32 中求值，操作数各自的误差界显式给出（远端点在 f32 中计算，可以位于比 CPU 更短的射线上——区域盒以外的任何点给出相同的精确符号）。只有所有测试都被证实时才返回 Some(inside)，且此时等于 `parity_along` 的结果；None 则把该顶点交给 CPU。在多面体球上测试：没有不一致，远离曲面的点 >= 95 % 被证实。 |
+| `plc_pass / assemble / plc_checks` | `src/meshgen/cut/{plc_pass,assembly,plc_checks}.rs` | M-3.3：把 `cut_lattice` 最大的三块拆为 `cut` 子模块中的阶段函数（可见其私有项）：§7.1/§7.4 处理（迹点内化、增强面、排除不动点、逐单元 PLC 尝试）、按单元顺序的串行组装（返回 `Assembly`：计数、统计集合、面缓存），以及组装后的统计和 T 形节点修复。原样搬移——网格与 `[PLC]`/`[JCT]`/`[S8]` 日志逐字节不变；`cut_lattice` 4,897 -> 1,167 行。 |
+| `trace_point_on_edge` | `src/meshgen/cut/plc_pass.rs` | S8 对迹线端点的“在边上”规则：它所在的第一条面边（在该边长度的 1e-9 以内或在其直线的重合界以内，且在边的范围内）以及投影到该边上的点；是点与边的函数，所以共享该边的两个面判定一致。有单元测试（`a_rim_endpoint_is_placed_on_its_edge_the_same_from_both_faces`、`the_coincidence_bound_catches_near_rim_endpoints_and_nothing_else`）。 |
+| `orient_soup_pinched` | `src/meshgen/cdt.rs` | 用于“实体沿一条边与自身相接”（该边上有四个三角形）的封闭三角形集合的 `orient_soup`：四个三角形按绕边角度配对，保留能一致定向且每对都围住实体扇区的配对（向外定向后，每个配对三角形的远端顶点位于该三角形背面）。面片切分扇在普通定向失败时使用；最多六条这样的边。 |
+| `rescue_keeps_bodies` | `src/meshgen/cut.rs` | 守护 S8 最后手段的 §7.4 重试：当切割记录在某组分曲面上的每个节点、以及该单元内该组分每个面片的每个顶点，都保留一个其区域在最大四面体质心处采样为该组分内部的相邻四面体时返回 true（即 §7.5 采样的点）。在提交前先问 `[V9]` 的问题。 |
+| `BAND_FLAT` | `src/meshgen/cdt.rs` | 线程局部标志，只在 `plc_attempt` 的最后手段重试（面片切分扇已拒绝）时设置：此时 `constrained_tets_detailed` 还会在该面片的平面带宽（`facet_plane`）下删除四个顶点同属一个面片的四面体。 |
+| `face_trace_census` | `src/meshgen/cut.rs` | 只打印（`RUSTMSPT_FACE_TRACE`）：P-3.13 第 1–2 步的面迹线统计；返回 `FaceTraceCounts` 供 `cut_lattice` 的报告使用（未设置时全为零）。原样从 `cut_lattice` 拆出（M-3.3，1,167 -> 887 行）。 |
+| `scan_faces` | `src/meshgen/cut/plc_pass.rs` | 曲面穿过的每个格子面：其迹线弦、其上已有的交点节点、其所属单元、每条格子边上的节点（只是面的函数，J1）。 |
+| `intern_trace_points` | `src/meshgen/cut/plc_pass.rs` | 每个迹线弦端点只内化一次：在其所在的面边上（`trace_point_on_edge`）或面内部，并记录每个面的弦编号。 |
+| `triangulate_faces` | `src/meshgen/cut/plc_pass.rs` | 按点集和弦对迹线改变的每个面三角剖分；记录失败及原因。 |
+| `commit_attempts` | `src/meshgen/cut/plc_pass.rs` | `[PLC-PASS]` 统计，并提交每个单元的 §7.4 结果（计划、边界、面三角剖分、拒绝原因）。 |
+| `cell_holds_input_vertex` | `src/meshgen/cut/plc_pass.rs` | 某组分 S8 曲面多边形的顶点是否严格位于格子单元内部（距每个面平面至少 `weld`）。这样的单元即使没有增强面也送进 §7.4：单元内的角点不会在面上留下 §5.2 无法表达的迹线，§6 的表会用一个平面把它切掉（计划 LS-4；背景 12、级数 1 的 a2 与 a4）。 |
+| `assemble_escalated` | `src/meshgen/cut/assembly.rs` | 组装一个升级单元：经面缓存处理各面，再走 §7.4 计划、面片切分扇或整胞扇，并按 §7.5 标记。 |
+| `census_by_path` | `src/meshgen/cut/plc_checks.rs` | 只打印（`RUSTMSPT_PLC_DIAG`）：承诺与实际承载的面、泄漏、T 形节点、重复、`[V6]` 跳变、离曲面面积和退化单元，按发出路径计。 |
+| `census_bad` | `src/meshgen/cut/plc_checks.rs` | 只打印：坏单元（`[V4]` 的度量）按发出路径计。 |
+| `repair_round` | `src/meshgen/cut/plc_checks.rs` | T 形节点修复的一轮；到达不动点（未吸收任何节点或状态重复）时返回 true。 |
+| `ParityAccelerator / ParityGeometry / GpuParityPipeline` | `src/meshgen/classify.rs / src/gpu/s6_parity.rs / src/gpu/shaders/s6_parity.wgsl` | GK-1（计划 M-7）：S6 第一条射线的奇偶判定在 GPU 上进行（`--features gpu`，加速模式 `auto`/`gpu`，晶格节点至少 10 万）。每个调用沿主机以 f64 算出的桶射出一条射线，所有 orient3d 都按 G1 rev 1.4 证实，写出 0/1，或写 2 交给 CPU；被证实的结果就是 CPU 的结果，所以网格逐字节不变（a4、a9）。不构造远端点（直线测试为 reach·det[p - y, dir, x - y]，远端平面侧为 det[dir, b - a, c - a]），所以操作数误差只有转换和减法。在 Iris Plus 655 上：a4 第一条射线 99.96 % 被证实，a9 99.6 %（S6 奇偶判定 13.4 -> 10.2 s，集成显卡）。 |
+| `refresh_split_interfaces` | `src/meshgen/cut.rs:6975` | 悬挂节点修复之后，把已无任何四面体承载的界面面，替换为它在现位于其某条边上的节点处的两半，并重新计算侧单元；修复会拆分一条边周围的所有四面体，包括该边上的另一个带标签面（a3：4 个 `[V12]` side_elems 失败）。 |
+| `compact_unreferenced_nodes` | `src/meshgen/cut.rs:5778` | S8 末尾：删除所有未被任何四面体引用的节点，并按顺序重新编号其余节点（四面体、界面、边缘与曲线边、约束数组、`n_lattice_nodes`）；a6a_r 曾带有一个被 S7 复制、却没有任何单元使用的晶格节点（计划 M-2.6）。 |
+| `write_inp` | `src/meshgen/export.rs:83` | S11：把阶段 11 的契约文档写为 Abaqus INP——按 VTU 顺序的 C3D4、REGION/PARTITION ELSET、由 N_ID 得到的 COMPONENT NSET、IFACE_X_IN/OUT 表面（X 的内侧与外侧，取自几何上的 FaceTagSideElems 对以及 X 的 FaceTagOrientation），以及来自 `materials:` 的截面（未映射的键是错误，除非设为 `elset-only`）。 |
+| `split_interfaces` / `SplitNodes` | `src/meshgen/export.rs:425` | `output.interface: split`：按节点星形扇区把选定的带标签界面剪开，第一个扇区之外的每个扇区一份副本，并映射回焊接后的编号。 |
+| `parse_inp` | `src/meshgen/export.rs:274` | 解析 S11 所写的 INP 子集（节点、单元、ELSET/NSET、单元表面、实体截面），供 `[V10]` 使用。 |
+| `c3d4_face_of` | `src/meshgen/export.rs:64` | 三个节点恰为给定面的四面体在 C3D4 中的面编号（S1..S4）。 |
+| `partition_tets` | `src/meshgen/cut.rs:7694` | S10：跨越除片体面之外的所有共享面，对四面体做并查集泛洪填充，分区按其最小四面体编号命名。 |
+| `check_v10` | `src/meshgen/verify.rs:1823` | [V10]：按身份将配套 INP 与契约文档交叉核对（节点、单元、集合、表面、未映射审计），每一项期望值都由文档重新计算。 |
+| `write_final` | `src/pipeline/meshgen.rs:1530` | S11：打上阶段 11 元数据，并在配置的输出路径写出交付的纯四面体体网格与 `_contract.vtu`。 |
+| `SizingField::level_extent` | `src/meshgen/sizing.rs:1406` | 某一层级的各轴格元边长：`root_size / 2^L * scale`——每个轴被拉伸，使整数个格元铺满区域（计划 M-6.2）。 |
+| `remove_flat_quad_tets` | `src/meshgen/cdt.rs:3385` | 在面片检查之前从约束四面体化中删除平坦四面体：位于对边上的顶点会拆分该边周围的所有四面体（Delaunay 未拆分的 Steiner 中点），平坦的四边形四面体则通过把一侧的金字塔 2-2 翻转到另一条对角线来删除；否则把平坦四面体及其面邻居从它们的某个顶点重新锥化，保留空腔边界（星形测试、无平坦四面体、体积）；三者都失败时，删除该平坦四面体中外包与面片都不使用的一条边（`remove_edge`），仅当平坦数下降时保留。这样的四面体会使一个面片被读作覆盖了两次。参考算例 1 内部类 124 -> 84，门控 a1 94.80 -> 95.91 %，a3 +0.2 个百分点；删边移动：参考算例 1 被拒面片 406 -> 226，门控曲面贴合 94.956 -> 95.346 %，a1 95.911 -> 96.882 %。 |
+| `facet_plane` | `src/meshgen/cdt.rs:4493` | §7.4 约束面片的单位法向、偏移，以及一个面被视为位于其上的带宽：面片自身偏离其平面的量（其边缘被吸附到面迹线上，§6.43）加上 `tol`。供面片覆盖检查、`regions_by_constraint` 以及门控路径的界面归属使用；在它之前，被吸附弯折的面片没有一个自身的面被计入，A-3 的“内部未被覆盖”拒绝中有 90 % 是这一假象。 |
+| `constrained_tets_with_steiner` | `src/meshgen/cdt.rs:3786` | 门控路径上的计划 M-2.1：先 `constrained_tets`，然后在约束上最多插入三轮 Steiner 点——(a) 四面体化缺少的每条面片边的中点，除非两端位于同一个单元面平面内（J1），且仅当 `intern` 创建了一个**新**节点时才接受；(b) 面片内部网格边与面片平面的交点；(c) 在薄四面体或面片未覆盖的拒绝时，在每个位于单元面上（面节点共圆）的平坦四面体上方、严格位于单元内部、深入其最长边四分之一处的点；(d) 在外包恢复拒绝时（“链接多边形没有有效三角化”、“边界与面片都无法保留”），在每个不属于冻结边界的当前外包面上方取同样的点，使翻转成为金字塔翻转（业主决定 D-11：门控 a8 99.12 -> 99.78 %，a3 98.91 -> 99.64 %，参考算例 1 95.73 -> 97.70 %，代价为四面体 +1-8 %，a7a/a7b 上 +28 %，以及更多薄片，留给 M-5）。拒绝时恢复面片与节点池，因此面片切分扇看到的与没有这一趟时完全一样。边类 114 -> 49（A-3），25 -> 2（A-6a），1,835 -> 1,454（A-8）。 |
+| `facet_split_fan` | `src/meshgen/cdt.rs:3038` | §7.4 的回退：按每个构件的盖面把冻结边界分成若干封闭碎块，每块由约束内核填充，或从其核内的一个顶点扇形化（先取质心，再做固定的候选搜索），并检查体积；另一碎块承载的翻边被剥离，仅由这类三角形组成的碎块被丢弃；没有剩余盖面的单元作为一个碎块（D-12）；当在曲面上的边界三角形移入其所闭合的碎块能使自身开口边减少时就移动它（D-13）；盖面上的节点对其曲面不取侧，重复的盖面三角形只保留一个；返回 None 则把该单元交给整胞扇。 |
+| `sorted_tri` | `src/meshgen/cdt.rs:2819` | 三角形的节点编号按升序排列，作为与定向无关的键。 |
+| `fan_facet_without_slivers` | `src/meshgen/cdt.rs:2664` | 从“最薄三角形最不薄”（面积除以最长边平方）的顶点对面片环做扇形化，使位于另两个顶点连线上或附近的顶点不会被锥化成薄片盖面三角形。 |
+| `kernel_vertex_mean` | `src/meshgen/cdt.rs:2704` | 封闭碎块核内的一个点：所有位于每个面内侧的三面平面交点的均值；面片切分扇的最后一个顶点候选，仍由精确符号测试检查。 |
+| `manifold_components` | `src/meshgen/cdt.rs:2779` | 把三角形集合拆成跨“恰被承载两次的边”相连的部分，使仅沿一条边接触的两个实体分开；仅当每个部分都闭合时，面片切分扇才保留这次拆分。 |
+| `fill_non_convex` | `src/meshgen/cdt.rs:2712` | 从包围它的盒中雕出一个封闭的非星形碎块：以碎块的三角形作为内核的约束，按绕数保留区域，并检查体积；Err 给出它无法恢复的碎块边。 |
+| `coplanar_cap_outline` | `src/meshgen/cdt.rs:5467` | 某构件在单元内的面片全部位于同一平面时的盖面：当每个顶点都在其凸包上且有两个及以上面片（或一个自交的面片）时，取这些顶点的凸包——封闭曲面不能终止于单元内部，因此它们的并就是该平面的截面。 |
+| `facet_within` | `src/meshgen/cdt.rs:5570` | 点是否位于面片自身的平面带宽内且在其轮廓之内（含边，在 `tol` 以内）；面片切分扇的侧判定对这样的节点不给出侧。 |
+| `plc_attempt` | `src/meshgen/cut.rs:8525` | 按 §7.2/§7.4 对照传入的冻结边界网格化一个门控单元；裁剪碎片，从各面采纳每个边缘顶点（距边界节点在 `weld` 以内的面平面顶点取该节点；位于单元**边**上的顶点取该边为其构件记录的曲面上节点，计划 M-2.2，若该边位于面片平面内则取边上任意节点），运行 `constrained_tets_with_steiner`，拒绝时对按面片分隔的碎块做扇形化；扇的侧判定对切割放在曲面上的节点不给出侧，单平面、无交汇的构件以其轮廓封盖（`coplanar_cap_outline`）；被折叠成一条线的面片被跳过，并回滚其已内化的节点；非星形碎块无法恢复的盖面边在中点处拆分后重试扇形化。位于区域盒平面（晶格外包，以 `hull` 传入）上的面片不交给内核：该单元面没有相邻单元，其三角剖分已带有迹线——a12 被盒裁剪的立方体在那里留下 13/18 边形面片，外包无法恢复（网格化单元 12,847 -> 13,141，曲面贴合 0.99905 -> 0.99924）。把内部单元面上的面片也去掉会让 a3 丢一个覆盖采样点，未保留。 |
+| `hull_diag` | `src/meshgen/cut.rs:8360` | 只打印（`RUSTMSPT_HULL_DIAG`）：被拒单元在其自身面平面上内化的每个边缘顶点打印一行 `[HULL-DIAG]`——单元、平面、到最近边界节点和最近边的距离、其所在单元边上的节点，以及其面片是否位于某个单元面内。 |
+| `split_diag_reason` | `src/meshgen/cut.rs:8337` | 只打印（`RUSTMSPT_SPLIT_DIAG`）：把 §7.4 的拒绝与面片切分扇自身的拒绝合并后内化，使搁浅面积统计能同时对两者排序。 |
+| `constrained_face_triangulation` | `src/meshgen/cdt.rs:1131` | 对一个晶格面做约束三角剖分，使每条迹线段都成为边（§7.4 的面这一半）：以该面为种子的 Delaunay，边缘点拆分边缘，线段通过翻转恢复；零面积三角形（与面内一条边共线的点，高度低于其最长边的 1e-9）在返回前与其跨长边的邻居一起拆分。结果只是面的函数（J1）。零面积拆分消除了参考算例 3 门控路径上的 `[V9]` 节点。线段恢复从不翻转出三个角点都在面的同一条边上的三角形（边缘掩码）：a12 有一个面，其一条边位于立方体顶面内，沿该边有 40 个共线的迹点和约束线段；一次因舍入而被判为凸的翻转曾在该边上放下两个零面积三角形，留下两个悬挂节点和一个无法闭合的单元。 |
+| `opposite_edge` | `src/meshgen/cdt.rs` | 翻转某边会产生的新边（两三角形的对顶点，排序）。`constrained_face_triangulation` 恢复线段时，下一步绝不把这条边立即翻回：那样会恢复原状态，循环直到守卫次数耗尽（a12 在 `auto` 背景下：一个面因此作为种子排除了 5,113 个胞——贴面率 89.2 % -> 99.978 %，覆盖率 45 % -> 99.977 %，77 s -> 5 s）。凡是曾做过这一翻转的运行都不会终止，因此以前成功的面不会改变（矩阵 11 例结果相同）。 |
+| `NodeArena::truncate` | `src/meshgen/cdt.rs:126` | 删除前 `len` 个之后内化的所有节点（点、键与键索引）；Steiner 趟的回滚。 |
+| `NodeSide` | `src/meshgen/cut.rs:80` | 父节点相对面片的位置：`Inside` / `Outside` / `OnCut`。 |
+| `Escalation` | `src/meshgen/cut.rs:91` | 单元无法走 §6 路径的原因：交汇、K1 多重交点、状态不一致、试运行失败、质量。 |
+| `InterfaceFace` | `src/meshgen/cut.rs:107` | 一个带标签的切割三角形及其 `(inside, outside)` 单元对。 |
+| `CutMesh` / `CutStats` / `CutOptions` | `src/meshgen/cut.rs` | S8 的节点、四面体、记录、界面与升级列表；其诊断；其容差。 |
+| `snk_split_quad` / `snk_diagonal_is_02` | `src/meshgen/cut.rs` | 规则 SNK（§4.1）：四边形的对角线取与其 `NodeKey` 最小的顶点相连的那一条。 |
+| `prism_tets` / `prism_tets_with_diagonals` | `src/meshgen/cut.rs` | 冻结的六模式棱柱表（§4.3）；只有对定理 T2 使之不可达的两种循环集合才返回 `None`。 |
+| `FaceCutState` / `face_split` | `src/meshgen/cut.rs` | §5.2 的 kirigami 面剖分表，含 `split_R`；对非法（悬空切割）状态返回 `None`。 |
+| `CellCut` / `cut_tet` | `src/meshgen/cut.rs` | §6 的单面片四面体情形表——碎块、其侧属以及界面三角形。 |
+| `orient_positively` / `guarded_dry_run` | `src/meshgen/cut.rs` | 规范定向修正，以及 §6 的受保护试运行（ARB-15）。 |
+| `cut_lattice` / `cut_to_doc` | `src/meshgen/cut.rs` | 运行 S8；把结果编码为 `s08_cut`。 |
+| `FaceMesh` / `face_mesh` / `loop_fan` / `face_centroid` | `src/meshgen/junction.rs` | 升级单元的面如何三角化：冻结表适用处用冻结表，不适用处用其边界环的质心扇。 |
+| `FannedCell` / `fan_cell` / `cell_centroid` / `TET_FACES` | `src/meshgen/junction.rs` | 重新网格化升级单元的共形质心扇（G6-0 采纳的回退方案）。 |
 
 ## 配置块（PLAN §6.3）
 
@@ -154,35 +258,6 @@ meshgen:
 | `materials.unmapped` / `snapshots` | - | `error` / `key` |
 | `acceleration` | - | `AccelerationConfig::default()`（`mode: auto`） |
 | `verify` | - | `VerifyGateParams::default()`（全部门限取契约默认） |
-| `Mesh::bad_list` | `src/meshgen/improve.rs` | 未达标的存活四面体及其 AR，按下标升序。每个四面体槽缓存其 AR 与门槛判定；对槽节点或节点位置的每次写入都会把受影响的四面体标为过期，只重算过期的槽（并行计算、按下标收集），所以列表与全量扫描相同。a8 的 S9 10.2 -> 6.5 s。`RUSTMSPT_TIME_STAGES` 还会打印 `[S9-TIME] move <kind>` 的耗时、尝试与成功次数。 |
-| `PointClassifier::hidden_by_precedence` | `src/meshgen/classify.rs` | 点是否位于另一个优先级严格更高（优先级数字更小，R-A4）的实体内部——那里给定实体的曲面不活动，其内外侧不起作用（同优先级互不遮挡，R-A3）。面片切分扇的侧判定在这些点上返回 None：a3r 的球穿过立方体，角点在立方体内的边界三角形曾被判为“跨越曲面但其上没有节点”——这正是 a3r 全部 74 个整胞扇的原因；现在为 0，曲面贴合 99.31 -> 99.9955 %，`[V5]` WARN -> PASS。 |
-| `orient3d_f32_certified / UNIT_ROUNDOFF_F32` | `src/meshgen/predicates.rs` | 数值规范 §6.1 的证书 G1：按 f32 GPU 内核的算法、在由 f64 转换而来的坐标上求值，并带 rev 1.4 的转换误差项（MG-09，D-13）：当 |det32| > c_flt32·perm32 + C 时返回原始 f64 点的符号 Some(sign)，否则 None（交给 CPU 精确路径）。M-7 内核将以它为参照测试；MG-09 在其下为不确定，20 万个近共面模糊测试没有证出错误符号。 |
-| `parity_f32_certified / orient3d_f32_certified_inputs` | `src/meshgen/classify.rs / src/meshgen/predicates.rs` | GK-1 的 CPU 参照：S6 沿一个方向的奇偶判定，所有 orient3d 都按证书 G1 rev 1.4 在 f32 中求值，操作数各自的误差界显式给出（远端点在 f32 中计算，可以位于比 CPU 更短的射线上——区域盒以外的任何点给出相同的精确符号）。只有所有测试都被证实时才返回 Some(inside)，且此时等于 `parity_along` 的结果；None 则把该顶点交给 CPU。在多面体球上测试：没有不一致，远离曲面的点 >= 95 % 被证实。 |
-| `plc_pass / assemble / plc_checks` | `src/meshgen/cut/{plc_pass,assembly,plc_checks}.rs` | M-3.3：把 `cut_lattice` 最大的三块拆为 `cut` 子模块中的阶段函数（可见其私有项）：§7.1/§7.4 处理（迹点内化、增强面、排除不动点、逐单元 PLC 尝试）、按单元顺序的串行组装（返回 `Assembly`：计数、统计集合、面缓存），以及组装后的统计和 T 形节点修复。原样搬移——网格与 `[PLC]`/`[JCT]`/`[S8]` 日志逐字节不变；`cut_lattice` 4,897 -> 1,167 行。 |
-| `trace_point_on_edge` | `src/meshgen/cut/plc_pass.rs` | S8 对迹线端点的“在边上”规则：它所在的第一条面边（在该边长度的 1e-9 以内或在其直线的重合界以内，且在边的范围内）以及投影到该边上的点；是点与边的函数，所以共享该边的两个面判定一致。有单元测试（`a_rim_endpoint_is_placed_on_its_edge_the_same_from_both_faces`、`the_coincidence_bound_catches_near_rim_endpoints_and_nothing_else`）。 |
-| `orient_soup_pinched` | `src/meshgen/cdt.rs` | 用于“实体沿一条边与自身相接”（该边上有四个三角形）的封闭三角形集合的 `orient_soup`：四个三角形按绕边角度配对，保留能一致定向且每对都围住实体扇区的配对（向外定向后，每个配对三角形的远端顶点位于该三角形背面）。面片切分扇在普通定向失败时使用；最多六条这样的边。 |
-| `rescue_keeps_bodies` | `src/meshgen/cut.rs` | 守护 S8 最后手段的 §7.4 重试：当切割记录在某组分曲面上的每个节点、以及该单元内该组分每个面片的每个顶点，都保留一个其区域在最大四面体质心处采样为该组分内部的相邻四面体时返回 true（即 §7.5 采样的点）。在提交前先问 `[V9]` 的问题。 |
-| `BAND_FLAT` | `src/meshgen/cdt.rs` | 线程局部标志，只在 `plc_attempt` 的最后手段重试（面片切分扇已拒绝）时设置：此时 `constrained_tets_detailed` 还会在该面片的平面带宽（`facet_plane`）下删除四个顶点同属一个面片的四面体。 |
-| `face_trace_census` | `src/meshgen/cut.rs` | 只打印（`RUSTMSPT_FACE_TRACE`）：P-3.13 第 1–2 步的面迹线统计；返回 `FaceTraceCounts` 供 `cut_lattice` 的报告使用（未设置时全为零）。原样从 `cut_lattice` 拆出（M-3.3，1,167 -> 887 行）。 |
-| `scan_faces` | `src/meshgen/cut/plc_pass.rs` | 曲面穿过的每个格子面：其迹线弦、其上已有的交点节点、其所属单元、每条格子边上的节点（只是面的函数，J1）。 |
-| `intern_trace_points` | `src/meshgen/cut/plc_pass.rs` | 每个迹线弦端点只内化一次：在其所在的面边上（`trace_point_on_edge`）或面内部，并记录每个面的弦编号。 |
-| `triangulate_faces` | `src/meshgen/cut/plc_pass.rs` | 按点集和弦对迹线改变的每个面三角剖分；记录失败及原因。 |
-| `commit_attempts` | `src/meshgen/cut/plc_pass.rs` | `[PLC-PASS]` 统计，并提交每个单元的 §7.4 结果（计划、边界、面三角剖分、拒绝原因）。 |
-| `cell_holds_input_vertex` | `src/meshgen/cut/plc_pass.rs` | 某组分 S8 曲面多边形的顶点是否严格位于格子单元内部（距每个面平面至少 `weld`）。这样的单元即使没有增强面也送进 §7.4：单元内的角点不会在面上留下 §5.2 无法表达的迹线，§6 的表会用一个平面把它切掉（计划 LS-4；背景 12、级数 1 的 a2 与 a4）。 |
-| `assemble_escalated` | `src/meshgen/cut/assembly.rs` | 组装一个升级单元：经面缓存处理各面，再走 §7.4 计划、面片切分扇或整胞扇，并按 §7.5 标记。 |
-| `census_by_path` | `src/meshgen/cut/plc_checks.rs` | 只打印（`RUSTMSPT_PLC_DIAG`）：承诺与实际承载的面、泄漏、T 形节点、重复、`[V6]` 跳变、离曲面面积和退化单元，按发出路径计。 |
-| `census_bad` | `src/meshgen/cut/plc_checks.rs` | 只打印：坏单元（`[V4]` 的度量）按发出路径计。 |
-| `repair_round` | `src/meshgen/cut/plc_checks.rs` | T 形节点修复的一轮；到达不动点（未吸收任何节点或状态重复）时返回 true。 |
-| `ParityAccelerator / ParityGeometry / GpuParityPipeline` | `src/meshgen/classify.rs / src/gpu/s6_parity.rs / src/gpu/shaders/s6_parity.wgsl` | GK-1（计划 M-7）：S6 第一条射线的奇偶判定在 GPU 上进行（`--features gpu`，加速模式 `auto`/`gpu`，晶格节点至少 10 万）。每个调用沿主机以 f64 算出的桶射出一条射线，所有 orient3d 都按 G1 rev 1.4 证实，写出 0/1，或写 2 交给 CPU；被证实的结果就是 CPU 的结果，所以网格逐字节不变（a4、a9）。不构造远端点（直线测试为 reach·det[p - y, dir, x - y]，远端平面侧为 det[dir, b - a, c - a]），所以操作数误差只有转换和减法。在 Iris Plus 655 上：a4 第一条射线 99.96 % 被证实，a9 99.6 %（S6 奇偶判定 13.4 -> 10.2 s，集成显卡）。 |
-| `constrained_face_triangulation` | `src/meshgen/cdt.rs` | 对一个晶格面做约束三角剖分，使其迹线段都成为边；两侧单元由面本身得到相同结果（J1）。 线段恢复从不翻转出三个角点都在面的同一条边上的三角形（边缘掩码）：a12 有一个面，其一条边位于立方体顶面内，沿该边有 40 个共线的迹点和约束线段；一次因舍入而被判为凸的翻转曾在该边上放下两个零面积三角形，留下两个悬挂节点和一个无法闭合的单元。 |
-| `opposite_edge` | `src/meshgen/cdt.rs` | 翻转某边会产生的新边（两三角形的对顶点，排序）。`constrained_face_triangulation` 恢复线段时，下一步绝不把这条边立即翻回：那样会恢复原状态，循环直到守卫次数耗尽（a12 在 `auto` 背景下：一个面因此作为种子排除了 5,113 个胞——贴面率 89.2 % -> 99.978 %，覆盖率 45 % -> 99.977 %，77 s -> 5 s）。凡是曾做过这一翻转的运行都不会终止，因此以前成功的面不会改变（矩阵 11 例结果相同）。 |
-| `plc_attempt` | `src/meshgen/cut.rs` | 对一个格子单元做 §7.2/§7.4 局部 PLC 网格化：从单元的面片和冻结边界构造约束四面体化，拒绝时给出原因并交给面片切分扇。位于区域盒平面（晶格外包，以 `hull` 传入）上的面片不交给内核：该单元面没有相邻单元，其三角剖分已带有迹线——a12 被盒裁剪的立方体在那里留下 13/18 边形面片，外包无法恢复（网格化单元 12,847 -> 13,141，曲面贴合 0.99905 -> 0.99924）。把内部单元面上的面片也去掉会让 a3 丢一个覆盖采样点，未保留。 |
-| `curve_pierce_points_grouped` | `src/meshgen/cut.rs` | 对所有锁定曲线只遍历一次晶格的 `curve_pierce_points`；每个命中带曲线下标，排序、共边重复剔除和先到先得映射按曲线分别执行，所以每张表与单曲线调用相同。取代了逐曲线遍历晶格（a8：972 条曲线，S8 中 68 s -> 0.15 s）。 |
-| `region_records` | `src/meshgen/cut.rs` | §7.4 网格化单元的 §7.5：每个子区域一条归属记录，在其最大四面体处采样（并列取下标小者）。是单元的纯函数，所以 S8 在串行组装前并行计算所有网格化单元的记录（a8 组装 16 -> 5.8 s）。 |
-| `AsmLap` | `src/meshgen/cut.rs` | 析构守卫：把耗时累加到组装循环某一分支的总计，在 `RUSTMSPT_TIME_STAGES` 下打印为 `[S8-TIME] assembly by arm`。 |
-| `TriIndex::nearest` | `src/meshgen/verify.rs` | 按网格壳层向外扩展求离点最近的三角形，在首次命中后再多查一圈即停；改为 `pub(crate)`，供 S8 只打印的 P3 分路统计使用，取代逐角点扫描全部输入三角形（a9 66 s -> 约 2 s，数值不变）。 |
-| `classify_lattice_memo / VertexMemo` | `src/meshgen/classify.rs` | 复用此前 K1 轮次在同一分类器上的逐顶点结果（按精确坐标为键，含每个实体的内外位和该顶点自身的诊断计数）的 `classify_lattice_with`；结果和统计完全相同。流水线还把 S6 分类器在各轮间只建一次，切割用的（限定活动面、合并共面片的）分类器也只建一次（仅当 `active_face` 变化时重建）。a8 第 2-4 轮顶点奇偶判定：1.8 s -> 0.05 s。`RUSTMSPT_TIME_STAGES` 下打印 `[S6-TIME]`。 |
-| `build_overlay_constraints / atomic_edge_nodes` | `src/meshgen/arrange.rs` | G2-2 叠加：接触约束、接触曲线以及每条源边上已提交的节点。注册表只建一次索引——每个三角形拥有的顶点、以及指向每条源边的（节点, 别名）对，均按注册表顺序——取代按每段曲线、每个（关系, 边）扫描整个注册表；输出不变，a9 的叠加 17 s -> 0.07 s。`[S2-TIME]` 把原来的 `registry+overlay` 拆为 `split-segments`、`near-aliases`、`registry`、`overlay`。 |
 
 必填字段：`inputs`（非空）、`domain`、`output.vtu`。
 
