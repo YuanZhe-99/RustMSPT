@@ -23,6 +23,7 @@ use crate::geometry::closest::closest_on_triangle;
 use crate::meshgen::predicates::{best_projection_axis, orient2d_axis, orient3d};
 use crate::types::Vec3;
 use std::cmp::Reverse;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 /// What `simplify` is allowed to do.
@@ -46,9 +47,9 @@ pub struct EffectiveOptions {
 }
 
 impl Default for EffectiveOptions {
-    // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 512 subdivisions, 512-face footprints; returns EffectiveOptions; side effects: none.
+    // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 128 subdivisions (p1: 512 gave 5,344 faces in 296 s, 128 8,048 in 40 s, 64 8,996 in 38 s), 512-face footprints, gap factor 10; returns EffectiveOptions; side effects: none.
     fn default() -> Self {
-        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 512, max_footprint: 512, gap_factor: 10.0 }
+        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 128, max_footprint: 512, gap_factor: 10.0 }
     }
 }
 
@@ -77,6 +78,8 @@ pub struct EffectiveStats {
     pub refused_gap: usize,
     /// Collapses certified at a bound tightened by a nearby wall (rule 6).
     pub tightened_by_gap: usize,
+    /// Wall time per check (gap, intersection, certificate, the rest), for the diagnostic.
+    pub seconds: [f64; 4],
 }
 
 /// `G_eff`: the simplified surface, every face's label, and the reference faces it stands for.
@@ -637,6 +640,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             }
         }
         let mut local_delta = opts.delta;
+        let clock = std::time::Instant::now();
         // Rule 6: another wall within reach locks the neighbourhood. Faces two rings out on the
         // same sheet are neighbours, not walls; a same-label face counts as a wall only when it
         // faces the collapse (a fold or the far side of a thin part).
@@ -691,6 +695,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 out.stats.tightened_by_gap += 1;
             }
         }
+        out.stats.seconds[0] += clock.elapsed().as_secs_f64();
         let mut committed: Option<(Vec3, Vec<[u32; 3]>, f64)> = None;
         let mut last_refusal = 0u8;
         for p in candidates(ui, vi, &quadric, &out.vertices, &locked) {
@@ -719,6 +724,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 continue;
             }
             // Intersections with every other effective face near the new ones.
+            let clock = std::time::Instant::now();
             let mut hit = false;
             'faces: for g in &new_faces {
                 let (lo, hi) = bbox(&pts_new(*g));
@@ -742,30 +748,46 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                     }
                 }
             }
+            out.stats.seconds[1] += clock.elapsed().as_secs_f64();
             if hit {
                 last_refusal = 3;
                 continue;
             }
-            // Two-sided certificate against the immutable reference.
-            let mut verdict = Certificate::Accept;
-            for g in &new_faces {
-                let c = certify_triangle(pts_new(*g), &targets, local_delta, opts.certificate_budget);
-                if c != Certificate::Accept {
-                    verdict = c;
-                    break;
-                }
-            }
-            if verdict == Certificate::Accept {
-                let mut near: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts_new(*g)).collect();
-                near.extend(collar.iter().map(|f| pts_new(out.faces[*f as usize])));
-                for t in &targets {
-                    let c = certify_triangle(*t, &near, local_delta, opts.certificate_budget);
-                    if c != Certificate::Accept {
-                        verdict = c;
-                        break;
+            let clock = std::time::Instant::now();
+            // Two-sided certificate against the immutable reference. A one-point screen first (a
+            // centroid farther than the bound from the other side rejects outright), then every
+            // triangle in parallel; the verdict is the worst answer, so it does not depend on the
+            // thread count.
+            let new_tris: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts_new(*g)).collect();
+            let mut near: Vec<[Vec3; 3]> = new_tris.clone();
+            near.extend(collar.iter().map(|f| pts_new(out.faces[*f as usize])));
+            let centroid = |t: &[Vec3; 3]| t[0].add(t[1]).add(t[2]).scale(1.0 / 3.0);
+            let far = |q: Vec3, set: &[[Vec3; 3]]| {
+                set.iter().map(|g| point_triangle_distance(q, g)).fold(f64::INFINITY, f64::min) > local_delta * (1.0 + 1e-9)
+            };
+            let screened = new_tris.iter().any(|t| far(centroid(t), &targets)) || targets.iter().any(|t| far(centroid(t), &near));
+            let verdict = if screened {
+                Certificate::Reject
+            } else {
+                let worst = |answers: Vec<Certificate>| {
+                    if answers.contains(&Certificate::Reject) {
+                        Certificate::Reject
+                    } else if answers.contains(&Certificate::Unknown) {
+                        Certificate::Unknown
+                    } else {
+                        Certificate::Accept
                     }
+                };
+                let forward = worst(
+                    new_tris.par_iter().map(|t| certify_triangle(*t, &targets, local_delta, opts.certificate_budget)).collect(),
+                );
+                if forward == Certificate::Accept {
+                    worst(targets.par_iter().map(|t| certify_triangle(*t, &near, local_delta, opts.certificate_budget)).collect())
+                } else {
+                    forward
                 }
-            }
+            };
+            out.stats.seconds[2] += clock.elapsed().as_secs_f64();
             match verdict {
                 Certificate::Accept => {
                     committed = Some((p, new_faces, dv));

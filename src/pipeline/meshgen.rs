@@ -555,7 +555,7 @@ impl MeshGenPipeline {
             };
             let eff = crate::meshgen::effective_surface::simplify_locked(&clipped.vertices, &faces, &labels, &locked, &opts);
             println!(
-                "[EFF-DIAG] delta {:.1e} of the diagonal: {} -> {} faces ({} labels, {} locked vertices) in {:?}; refused: certificate {}, unknown {}, flip {}, link {}, volume {}, intersection {}, gap {} (tightened {}), footprint {}",
+                "[EFF-DIAG] delta {:.1e} of the diagonal: {} -> {} faces ({} labels, {} locked vertices) in {:?}; refused: certificate {}, unknown {}, flip {}, link {}, volume {}, intersection {}, gap {} (tightened {}), footprint {}; seconds gap/intersection/certificate {:.1}/{:.1}/{:.1}",
                 opts.delta,
                 eff.stats.faces_before,
                 eff.stats.faces_after,
@@ -570,7 +570,10 @@ impl MeshGenPipeline {
                 eff.stats.refused_intersection,
                 eff.stats.refused_gap,
                 eff.stats.tightened_by_gap,
-                eff.stats.refused_footprint
+                eff.stats.refused_footprint,
+                eff.stats.seconds[0],
+                eff.stats.seconds[1],
+                eff.stats.seconds[2]
             );
         }
         for defect in &topo.closure_defects {
