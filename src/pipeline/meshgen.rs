@@ -1762,6 +1762,16 @@ impl MeshGenPipeline {
         // --- S10/S11: partitions are in the document (`partition_tets`); the export ---
         // The lattice's hull is the domain box (each axis stretched to whole cells, plan M-6.2), so
         // there is nothing to trim: S11 writes the stage-11 document and the INP view of it.
+        // Contracts §5.1: a feature-envelope mesh says so, with its bound in model units, so the
+        // verifier gates it on the two-sided certificate rather than on exact containment.
+        if p.fidelity.strategy.is_some() {
+            doc.field_data.retain(|a| a.name != "FidelityProfile" && a.name != "FidelityDelta");
+            doc.field_data.push(crate::io::vtu::DataArray::scalar("FidelityProfile", crate::io::vtu::ArrayData::I32(vec![1])));
+            doc.field_data.push(crate::io::vtu::DataArray::scalar(
+                "FidelityDelta",
+                crate::io::vtu::ArrayData::F64(vec![p.fidelity.tolerance_frac * domain_diag]),
+            ));
+        }
         let final_meta = SnapshotMeta::new(
             Stage::Final,
             config_hash,

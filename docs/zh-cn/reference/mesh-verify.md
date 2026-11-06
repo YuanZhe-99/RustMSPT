@@ -17,6 +17,7 @@ GA-2）：精确谓词与单元质量原语（`src/meshgen/predicates.rs`）、�
 | `tet_signed_volume` | `src/meshgen/predicates.rs:853` | `orient3d/6`；正向四面体为正值。 |
 | `orient3d_sign_test` | `src/meshgen/predicates.rs:858` | 固定定向约定的基准用例：单位四面体必须为正。 |
 | `TetQuality` | `src/meshgen/predicates.rs:874` | 体积、纵横比、半径比、最大/最小二面角（角度**与**余弦）、缩放雅可比、最小高。 |
+| `check_envelope` / `TriIndex::within` | `src/meshgen/verify.rs` | contracts §5.1 / 计划 LS-3：在特征包络档下（流水线在第 11 阶段文档上写入 `FidelityProfile` = 1 与模型单位的 `FidelityDelta`），[V13] 的精确条目改为 INFO 报告，门槛换成双向证书（`certify_triangle`，预算 4,096）：每个材料边界面对其组件附近的输入，每个整片可见的输入面（在域盒内或盒上、不在盒面平面内、不在任何优先级更高的闭合体内）对其组件附近的边界面。被拒或 UNKNOWN 即 FAIL（`V13.envelope_face`、`V13.envelope_input`）；部分可见的输入面计入 `envelope_inputs_unchecked` 并使本节停在 WARN；声称该档却没有正的界限则 FAIL（`V13.envelope_unstated`）。a1、a4 在 2.5e-3 下所有面与输入面都通过证书，`[V13]` PASS。`[V5]` 仍按输入衡量。 |
 | `tet_quality` | `src/meshgen/predicates.rs:893` | 计算单个四面体的 [V4] 指标；返回余弦值使角度门限保持代数化（判定路径中不出现 `acos`）。 |
 | `node_key` | `src/meshgen/predicates.rs:1012` | 尺度相关网格上的量化整数节点键；键相同即同一节点。 |
 | `Severity` | `src/meshgen/verify.rs:21` | 发现项严重级别 `Info < Warn < Fail`，采用日志与 JSON 的契约拼写。 |

@@ -3566,6 +3566,17 @@ impl TriIndex {
         out
     }
 
+    // AI-FUNC-SUMMARY: Every triangle registered in a grid cell a box touches, sorted by index and unique; returns Vec<[Vec3; 3]>; side effects: none.
+    pub(crate) fn within(&self, lo: Vec3, hi: Vec3) -> Vec<[Vec3; 3]> {
+        if self.tris.is_empty() {
+            return Vec::new();
+        }
+        let mut ids: Vec<u32> = self.cells_in(lo, hi).into_iter().flat_map(|c| self.buckets[c].iter().copied()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().map(|i| self.tris[i as usize]).collect()
+    }
+
     // AI-FUNC-SUMMARY:
     // Purpose: Nearest triangle to a point, as (distance, triangle index).
     // Side effects: None.
@@ -4936,6 +4947,11 @@ fn check_v13(
     export: &mut Vec<FaceFidelity>,
 ) -> VerifySection {
     let mut s = VerifySection::new("V13", "Interface fidelity");
+    // Contracts §5.1: under the feature-envelope profile the exact rows are reported, not gated;
+    // the gate is the two-sided certificate within the stamped `FidelityDelta`.
+    let envelope = field_i64(view.doc, "FidelityProfile").first() == Some(&1);
+    let exact_fail = if envelope { Severity::Info } else { Severity::Fail };
+    let exact_warn = if envelope { Severity::Info } else { Severity::Warn };
     if surfaces.is_empty() {
         s.status = CheckStatus::Skipped;
         s.skipped_reason =
@@ -5886,7 +5902,7 @@ fn check_v13(
         });
         s.push(
             VerifyItem::bare(
-                Severity::Fail,
+                exact_fail,
                 "V13.off_surface",
                 format!(
                     "{:.2}% of the material-boundary area is not anchored to the input surface \
@@ -5905,7 +5921,7 @@ fn check_v13(
         );
         for f in worst.iter() {
             let mut item = VerifyItem::bare(
-                Severity::Fail,
+                exact_fail,
                 "V13.off_surface",
                 format!(
                     "a material-boundary face of area {:.3e} has a corner {:.3e} ({:.1}% of its \
@@ -5924,7 +5940,7 @@ fn check_v13(
         let direction = if *offset < 0.0 { "into" } else { "out of" };
         s.push(
             VerifyItem::bare(
-                Severity::Warn,
+                exact_warn,
                 "V13.displaced",
                 format!(
                     "component {x}'s material boundary is displaced {direction} the body by \
@@ -5965,7 +5981,7 @@ fn check_v13(
     for (i, frac) in &cover.not_contained {
         let f = &boundary[*i];
         let mut item = VerifyItem::bare(
-            Severity::Fail,
+            exact_fail,
             "V13.not_contained",
             format!(
                 "a material-boundary face of area {:.3e} is {:.1}% outside the union of the input's \
@@ -5981,7 +5997,7 @@ fn check_v13(
     }
     for (x, t, frac, centroid) in &cover.uncovered_inputs {
         let mut item = VerifyItem::bare(
-            Severity::Fail,
+            exact_fail,
             "V13.boundary_missing",
             format!(
                 "input facet {t} of component {} is {:.1}% uncovered by the mesh's boundary: \
@@ -5993,6 +6009,10 @@ fn check_v13(
         item.coordinates.push(*centroid);
         s.push(item, cap);
     }
+    if envelope {
+        let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
+        check_envelope(view, &boundary, surfaces, &per_component, delta, &mut s, cap);
+    }
     export.extend(boundary.iter().map(|f| FaceFidelity {
         nodes: f.nodes,
         component: f.component,
@@ -6002,6 +6022,149 @@ fn check_v13(
         centroid: f.centroid,
     }));
     s
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Contracts §5.1 / numerics §6A: [V13]'s gate under the feature-envelope profile - the material boundary and the input certified within `delta` of each other, both ways.
+// Inputs: the view, the material-boundary faces, the input surfaces and their indices, the stamped bound (model units), the section, the item cap.
+// Returns: nothing; pushes metrics and items into `s`.
+// Side effects: None beyond `s`.
+// Notes: Forward, every boundary face against its own component's input triangles near it;
+//   reverse, every input triangle visible whole - every corner and its centroid inside the domain
+//   box or on it, not lying in a box plane, and inside no closed body of strictly higher precedence - against the
+//   boundary faces of its component near it. The certificate is `effective_surface::certify_triangle`
+//   (convex-corner bound, centroid reject, longest-edge split, budget 4,096). Rejected or UNKNOWN
+//   faces FAIL: UNKNOWN is never a pass. An input triangle only partly visible cannot be certified
+//   against a clipped boundary by this test, so it is counted (`envelope_inputs_unchecked`) and
+//   keeps the section from passing (WARN) rather than being skipped silently.
+fn check_envelope(
+    view: &MeshView,
+    boundary: &[BoundaryFace],
+    surfaces: &[SurfaceComponent],
+    per_component: &[TriIndex],
+    delta: f64,
+    s: &mut VerifySection,
+    cap: usize,
+) {
+    use crate::meshgen::effective_surface::{certify_triangle, Certificate};
+    use rayon::prelude::*;
+    s.metric("envelope_delta", delta);
+    if !(delta > 0.0) {
+        s.push(VerifyItem::bare(Severity::Fail, "V13.envelope_unstated", "the document claims the feature-envelope profile without a positive `FidelityDelta`".to_string()), cap);
+        return;
+    }
+    let pts = &view.doc.points;
+    let tri_of = |n: [usize; 3]| [pts[n[0]], pts[n[1]], pts[n[2]]];
+    let pad = Vec3::new(delta, delta, delta);
+    let bounds = |t: &[Vec3; 3]| {
+        let lo = Vec3::new(t[0].x.min(t[1].x).min(t[2].x), t[0].y.min(t[1].y).min(t[2].y), t[0].z.min(t[1].z).min(t[2].z));
+        let hi = Vec3::new(t[0].x.max(t[1].x).max(t[2].x), t[0].y.max(t[1].y).max(t[2].y), t[0].z.max(t[1].z).max(t[2].z));
+        (lo.sub(pad), hi.add(pad))
+    };
+    let forward: Vec<Certificate> = boundary
+        .par_iter()
+        .map(|f| {
+            let t = tri_of(f.nodes);
+            let (lo, hi) = bounds(&t);
+            let targets = per_component.get(f.component).map(|idx| idx.within(lo, hi)).unwrap_or_default();
+            certify_triangle(t, &targets, delta, 4096)
+        })
+        .collect();
+    let mut by_component: Vec<Vec<[Vec3; 3]>> = vec![Vec::new(); surfaces.len()];
+    for f in boundary {
+        if let Some(list) = by_component.get_mut(f.component) {
+            list.push(tri_of(f.nodes));
+        }
+    }
+    let boundary_index: Vec<TriIndex> = by_component.into_iter().map(TriIndex::build).collect();
+    let domain = view.domain;
+    let tol = 1e-9 * view.diag;
+    let inside_box = |p: &Vec3| match domain {
+        // On the box counts as inside: a wall meeting the box's floor is visible down to it.
+        Some((lo, hi)) => p.x >= lo.x - tol && p.x <= hi.x + tol && p.y >= lo.y - tol && p.y <= hi.y + tol && p.z >= lo.z - tol && p.z <= hi.z + tol,
+        None => true,
+    };
+    let on_box_plane = |t: &[Vec3; 3]| match domain {
+        Some((lo, hi)) => (0..3).any(|k| {
+            let c = |p: &Vec3| [p.x, p.y, p.z][k];
+            let (l, h) = ([lo.x, lo.y, lo.z][k], [hi.x, hi.y, hi.z][k]);
+            t.iter().all(|p| (c(p) - l).abs() <= tol) || t.iter().all(|p| (c(p) - h).abs() <= tol)
+        }),
+        None => false,
+    };
+    let inputs: Vec<(usize, [Vec3; 3])> =
+        surfaces.iter().enumerate().flat_map(|(x, c)| c.tris.iter().map(move |t| (x, *t))).collect();
+    // 0 certified, 1 rejected, 2 unknown, 3 partly visible (unchecked), 4 not expected at all.
+    let reverse: Vec<u8> = inputs
+        .par_iter()
+        .map(|(x, t)| {
+            if on_box_plane(t) {
+                return 4;
+            }
+            let centroid = t[0].add(t[1]).add(t[2]).scale(1.0 / 3.0);
+            let samples = [t[0], t[1], t[2], centroid];
+            let hidden = |p: &Vec3| {
+                surfaces.iter().enumerate().any(|(y, c)| y != *x && c.closed && c.priority < surfaces[*x].priority && per_component[y].contains(*p))
+            };
+            let visible: Vec<bool> = samples.iter().map(|p| inside_box(p) && !hidden(p)).collect();
+            if visible.iter().all(|v| !*v) {
+                return 4;
+            }
+            if !visible.iter().all(|v| *v) {
+                return 3;
+            }
+            let (lo, hi) = bounds(t);
+            let targets = boundary_index[*x].within(lo, hi);
+            match certify_triangle(*t, &targets, delta, 4096) {
+                Certificate::Accept => 0,
+                Certificate::Reject => 1,
+                Certificate::Unknown => 2,
+            }
+        })
+        .collect();
+    let count = |v: &[Certificate], c: Certificate| v.iter().filter(|x| **x == c).count();
+    let (fa, fr, fu) = (count(&forward, Certificate::Accept), count(&forward, Certificate::Reject), count(&forward, Certificate::Unknown));
+    let rc = |k: u8| reverse.iter().filter(|x| **x == k).count();
+    s.metric("envelope_faces_certified", fa as f64);
+    s.metric("envelope_faces_rejected", fr as f64);
+    s.metric("envelope_faces_unknown", fu as f64);
+    s.metric("envelope_inputs_certified", rc(0) as f64);
+    s.metric("envelope_inputs_rejected", rc(1) as f64);
+    s.metric("envelope_inputs_unknown", rc(2) as f64);
+    s.metric("envelope_inputs_unchecked", rc(3) as f64);
+    for (f, c) in boundary.iter().zip(&forward) {
+        if *c != Certificate::Accept {
+            let mut item = VerifyItem::bare(
+                Severity::Fail,
+                "V13.envelope_face",
+                format!("a material-boundary face is {} within {delta:.3e} of component {}'s input", if *c == Certificate::Reject { "proved not" } else { "not provably" }, f.component + 1),
+            );
+            item.point_ids.extend(f.nodes.iter().map(|n| *n as i64));
+            item.coordinates.push(f.centroid);
+            s.push(item, cap);
+        }
+    }
+    for ((x, t), c) in inputs.iter().zip(&reverse) {
+        if *c == 1 || *c == 2 {
+            let mut item = VerifyItem::bare(
+                Severity::Fail,
+                "V13.envelope_input",
+                format!("an input facet of component {} is {} within {delta:.3e} of the mesh's boundary", x + 1, if *c == 1 { "proved not" } else { "not provably" }),
+            );
+            item.coordinates.push(t[0].add(t[1]).add(t[2]).scale(1.0 / 3.0));
+            s.push(item, cap);
+        }
+    }
+    if rc(3) > 0 {
+        s.push(
+            VerifyItem::bare(
+                Severity::Warn,
+                "V13.envelope_unchecked",
+                format!("{} input facet(s) are only partly visible (clipped by the box or partly inside a body of higher precedence) and were not certified", rc(3)),
+            ),
+            cap,
+        );
+    }
 }
 
 /// What [V13]'s containment test found (contracts §5, plan M-1.5).
@@ -6652,6 +6815,35 @@ mod tests {
         assert_eq!(s.status, CheckStatus::Fail, "items: {:?}", s.items);
         assert!(s.fired.contains("V13.not_contained"));
         assert!(metric(&s, "contained_area_frac") < 1.0);
+    }
+
+    /// Contracts §5.1: the same creased fixture under the feature-envelope profile. Within a bound
+    /// above the tent's 0.01 it passes on the two-sided certificate; below it, it fails; and a
+    /// document claiming the profile without a bound fails outright. Negative cases first: a
+    /// gate that cannot fail measures nothing.
+    #[test]
+    fn the_envelope_profile_gates_on_the_certificate() {
+        let run = |delta: Option<f64>| {
+            let mut doc = fidelity_block(|_, layer| layer == 0);
+            doc.field_data.push(DataArray::scalar("FidelityProfile", ArrayData::I32(vec![1])));
+            if let Some(d) = delta {
+                doc.field_data.push(DataArray::scalar("FidelityDelta", ArrayData::F64(vec![d])));
+            }
+            let options = VerifyOptions { expected_stage: None, delivered: false, inp: None, surfaces: vec![tented_box(0.10, 0.01)] };
+            verify_with_options(&doc, &VerifyGates::default(), options).section("V13").cloned().unwrap()
+        };
+        let tight = run(Some(0.001));
+        assert_eq!(tight.status, CheckStatus::Fail, "items: {:?}", tight.items);
+        assert!(tight.fired.contains("V13.envelope_face") || tight.fired.contains("V13.envelope_input"));
+        assert!(!tight.fired.contains("V13.not_contained"), "the exact rows are reported, not gated");
+        let unstated = run(None);
+        assert!(unstated.fired.contains("V13.envelope_unstated"));
+        assert_eq!(unstated.status, CheckStatus::Fail);
+        let loose = run(Some(0.02));
+        assert_eq!(loose.status, CheckStatus::Pass, "items: {:?}", loose.items);
+        assert_eq!(metric(&loose, "envelope_faces_rejected"), 0.0);
+        assert_eq!(metric(&loose, "envelope_faces_unknown"), 0.0);
+        assert!(metric(&loose, "envelope_faces_certified") > 0.0);
     }
 
     /// MG-02: `good_cube.vtu`'s two interface triangles run through a unit cube with every corner
