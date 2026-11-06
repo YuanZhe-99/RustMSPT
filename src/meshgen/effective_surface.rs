@@ -44,12 +44,16 @@ pub struct EffectiveOptions {
     /// triangle distance; a wall in contact locks the neighbourhood. Walls beyond
     /// `gap_factor * delta` leave `delta` as it is.
     pub gap_factor: f64,
+    /// Each label's bound is also at most this share of its own bounding-box diagonal (0: off), so
+    /// a body small against the domain is not simplified by a bound sized for the domain (plan
+    /// §4: "a small body needs a constraint relative to its own scale").
+    pub body_frac: f64,
 }
 
 impl Default for EffectiveOptions {
     // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 128 subdivisions (p1: 512 gave 5,344 faces in 296 s, 128 8,048 in 40 s, 64 8,996 in 38 s), 512-face footprints, gap factor 10; returns EffectiveOptions; side effects: none.
     fn default() -> Self {
-        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 128, max_footprint: 512, gap_factor: 10.0 }
+        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 128, max_footprint: 512, gap_factor: 10.0, body_frac: 0.0 }
     }
 }
 
@@ -569,6 +573,18 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
         *volume.entry(labels[i]).or_default() += tri_volume(*t);
     }
     let initial_volume = volume.clone();
+    // Per label: the bound its own size allows (`body_frac` of its bounding-box diagonal).
+    let mut label_box: BTreeMap<u32, (Vec3, Vec3)> = BTreeMap::new();
+    for (i, t) in reference.iter().enumerate() {
+        let (lo, hi) = bbox(t);
+        let e = label_box.entry(labels[i]).or_insert((lo, hi));
+        e.0 = Vec3::new(e.0.x.min(lo.x), e.0.y.min(lo.y), e.0.z.min(lo.z));
+        e.1 = Vec3::new(e.1.x.max(hi.x), e.1.y.max(hi.y), e.1.z.max(hi.z));
+    }
+    let label_delta: BTreeMap<u32, f64> = label_box
+        .iter()
+        .map(|(l, (lo, hi))| (*l, if opts.body_frac > 0.0 { opts.delta.min(opts.body_frac * norm(hi.sub(*lo))) } else { opts.delta }))
+        .collect();
     let mean_edge = edge_faces.keys().map(|e| norm(vertices[e[1] as usize].sub(vertices[e[0] as usize]))).sum::<f64>()
         / edge_faces.len().max(1) as f64;
     let mut grid = FaceGrid { cell: (mean_edge * 2.0).max(f64::MIN_POSITIVE), buckets: HashMap::new() };
@@ -679,7 +695,8 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 }
             }
         }
-        let mut local_delta = opts.delta;
+        let label_bound = label_delta[&out.labels[star_u[0] as usize]];
+        let mut local_delta = label_bound;
         let clock = std::time::Instant::now();
         // Rule 6: another wall within reach locks the neighbourhood. Faces two rings out on the
         // same sheet are neighbours, not walls; a same-label face counts as a wall only when it
@@ -726,12 +743,12 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             // Rule 6: the local bound is a tenth of the measured separation, so two walls moving
             // toward each other spend at most a fifth of the gap between them; a wall in contact
             // (no separation to speak of) locks the neighbourhood.
-            local_delta = opts.delta.min(separation / opts.gap_factor * (1.0 - 1e-12));
-            if !(local_delta > 0.0) || local_delta < opts.delta * 1e-3 {
+            local_delta = label_bound.min(separation / opts.gap_factor * (1.0 - 1e-12));
+            if !(local_delta > 0.0) || local_delta < label_bound * 1e-3 {
                 out.stats.refused_gap += 1;
                 continue;
             }
-            if local_delta < opts.delta {
+            if local_delta < label_bound {
                 out.stats.tightened_by_gap += 1;
             }
         }

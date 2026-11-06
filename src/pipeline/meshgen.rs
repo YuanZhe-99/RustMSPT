@@ -556,6 +556,9 @@ impl MeshGenPipeline {
                 delta: p.fidelity.tolerance_frac,
                 feature_angle_deg: p.sizing.feature_angle_deg,
                 volume_error_rel: p.fidelity.volume_error_rel.unwrap_or(crate::meshgen::effective_surface::EffectiveOptions::default().volume_error_rel),
+                // The same relative tolerance applies to each body's own size, so a small pore
+                // is not reshaped by a bound sized for the whole domain.
+                body_frac: p.fidelity.tolerance_frac,
                 ..Default::default()
             };
             let eff = crate::meshgen::effective_surface::simplify_locked(&clipped.vertices, &faces, &labels, &locked, &opts);
