@@ -246,6 +246,7 @@ the shape. `s08_cut` is the first snapshot that fits the input.
 | `CellCut` / `cut_tet` | `src/meshgen/cut.rs` | The §6 single-patch tet case table - the pieces, their sides, and the interface triangles. |
 | `orient_positively` / `guarded_dry_run` | `src/meshgen/cut.rs` | The canonical orientation fix, and §6's guarded dry-run (ARB-15). |
 | `cut_lattice` / `cut_to_doc` | `src/meshgen/cut.rs` | Runs S8; encodes the result as `s08_cut`. |
+| `curve_shadows` | `src/meshgen/cut.rs` | Per locked curve, a lower-indexed curve covering every one of its segments (exact end-point bits), or -1; written as the optional `CurveShadowedBy` field so `[V9]` counts a duplicate S2 curve as carried by the curve its mesh edges carry (a8: 576 of 972 declared curves were such duplicates and read as uncarried). |
 | `FaceMesh` / `face_mesh` / `loop_fan` / `face_centroid` | `src/meshgen/junction.rs` | How an escalated cell's face is triangulated: the frozen table where it applies, a centroid fan of its boundary loop where it does not. |
 | `FannedCell` / `fan_cell` / `cell_centroid` / `TET_FACES` | `src/meshgen/junction.rs` | The conforming centroid fan that re-meshes an escalated cell (G6-0's adopted fallback). |
 

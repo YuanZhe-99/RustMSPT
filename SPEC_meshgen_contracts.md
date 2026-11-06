@@ -161,12 +161,15 @@ matches `VtuDoc::cell()` and `render_scene::set_members` as implemented.
 | Face tags | `FaceTagOffsets`, `FaceTagComponents`, `FaceTagKind`, `FaceTagSideElems` | `Int64`, `Int32`, `UInt8`, `Int32` (2 components) |
 | Face-tag orientation (G2 diagnostic) | `FaceTagOrientation` | `Int32`, one `+1`/`-1` per flattened `FaceTagComponents` member. *As built on `s08` (D-13, plan MG-07):* `cut_to_doc` pushes one `+1` per face cell, so the array is shorter than `FaceTagComponents` wherever a face carries several tags (two cubes in exact contact: 280 members, 270 entries) and carries no orientation information; `s02`'s producer (`arranged_surface_to_doc`) is per member as specified |
 | Components | `ComponentX`, `ComponentY`, `ComponentKind`, `ComponentClosed` | `Int32`, `UInt32`, `UInt8`, `UInt8` |
-| Curves | `CurveKind`, `CurveCompOffsets`, `CurveCompComponents`, `CurveRadialPatches` | `UInt8`, `Int64`, `Int32`, `Int32` |
+| Curves | `CurveKind`, `CurveCompOffsets`, `CurveCompComponents`, `CurveRadialPatches`, `CurveShadowedBy` (optional) | `UInt8`, `Int64`, `Int32`, `Int32`, `Int64` |
 | Thin regions (G3-2 diagnostic) | `ThinRegionRegime` (`0` normal · `1` band · `2` sheet), `ThinRegionPairClass`, `ThinRegionConfidence`, `ThinRegionSeparation`, `ThinRegionSkip` (`0` none · `1` low confidence · `2` speck · `3` mid-surface invalid · `4` mid-surface unbuildable · `5` intersection wedge · `6` undersampled — the emitter's sixth arm, added at rev 1.3, D-20) | `UInt8`, `UInt8`, `Float32`, `Float64`, `UInt8` |
 
 Enumerations: `FaceTagKind` `0` interface · `1` sheet · `2` box cap.
 `ComponentKind` `0` solid · `1` sheet. `CurveKind` `0` sharp · `1` rim ·
-`2` intersection · `3` box. `CurveRadialPatches` is an **additive** column
+`2` intersection · `3` box. `CurveShadowedBy` is an **optional additive** column (recorded
+2026-11-06, plan LS-4): per curve-table row, the row of a lower curve that runs along every one of
+this curve's segments, or `-1`; a mesh edge carries one `curve_id` (the lowest), so `[V9]` counts a
+shadowed curve as carried when its shadow is. `CurveRadialPatches` is an **additive** column
 (recorded 2026-08-13 with `[V9]`): one non-negative count per curve, the number of
 arranged patches S2's `radial_patch_order` put around it. `[V9]`'s second clause is
 specified against "the curve table" and the frozen table carried no column that could

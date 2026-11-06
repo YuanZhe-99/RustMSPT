@@ -432,7 +432,19 @@ fn check_v9(
     }
     s.metric("curves_declared", curve_components.len() as f64);
     s.metric("curve_edges", edges.len() as f64);
-    let carried: HashSet<usize> = edges.iter().map(|(key, _)| *key).collect();
+    let mut carried: HashSet<usize> = edges.iter().map(|(key, _)| *key).collect();
+    // A curve whose every segment a lower curve also runs along shares that curve's mesh edges,
+    // which carry the lower `curve_id` (`CurveShadowedBy`, additive, plan LS-4).
+    let shadow: Vec<i64> = view
+        .doc
+        .field_array("CurveShadowedBy")
+        .map(|a| (0..a.data.len()).map(|i| a.data.get_i64(i)).collect())
+        .unwrap_or_default();
+    let shadowed: Vec<usize> = (0..shadow.len())
+        .filter(|c| !carried.contains(c) && shadow[*c] >= 0 && carried.contains(&(shadow[*c] as usize)))
+        .collect();
+    s.metric("curves_carried_by_a_coincident_curve", shadowed.len() as f64);
+    carried.extend(shadowed);
     s.metric("curves_carried", carried.len() as f64);
 
     // --- clause 1: a curve node's N_ID contains the curve's components ---

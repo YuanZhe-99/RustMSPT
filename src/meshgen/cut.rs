@@ -4492,7 +4492,51 @@ pub fn cut_to_doc(mesh: &CutMesh, components: &[ArrangeComponent]) -> VtuDoc {
         1,
         ArrayData::I32(curve_radial),
     );
+    // Additive (plan LS-4, 2026-11-06): per table row, the row of a lower curve that runs along
+    // every one of this curve's segments, or -1. S2 can declare one piece of geometry under
+    // several curves (a8: 576 of 972 curves), and a mesh edge carries one `curve_id` - the lowest -
+    // so without this every shadowed duplicate reads as "declared and not carried".
+    let mut shadow: Vec<i64> = vec![-1; rims];
+    shadow.extend(curve_shadows(&mesh.curves).into_iter().map(|s| if s < 0 { -1 } else { (s as usize + rims) as i64 }));
+    push_field(&mut doc, "CurveShadowedBy", 1, ArrayData::I64(shadow));
     doc
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: For each locked curve, a lower-indexed curve that covers every one of its segments, or -1.
+// Inputs: the curve table.
+// Returns: per curve, the lowest curve index sharing each of its segments, when that is lower
+//   than its own for every segment (the minimum over its segments), else -1.
+// Side effects: None.
+// Notes: Segments match by the exact bits of their sorted end points - S2 builds coincident
+//   curves on the same arranged vertices, so no tolerance is needed (a8: 576 matches).
+fn curve_shadows(curves: &[LockedCurve]) -> Vec<i32> {
+    let key = |a: Vec3, b: Vec3| {
+        let ka = [a.x.to_bits(), a.y.to_bits(), a.z.to_bits()];
+        let kb = [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()];
+        if ka <= kb { (ka, kb) } else { (kb, ka) }
+    };
+    let mut lowest: BTreeMap<([u64; 3], [u64; 3]), usize> = BTreeMap::new();
+    for (index, curve) in curves.iter().enumerate() {
+        for (a, b) in &curve.segments {
+            lowest.entry(key(*a, *b)).or_insert(index);
+        }
+    }
+    curves
+        .iter()
+        .enumerate()
+        .map(|(index, curve)| {
+            if curve.segments.is_empty() {
+                return -1;
+            }
+            let owners: Vec<usize> = curve.segments.iter().map(|(a, b)| lowest[&key(*a, *b)]).collect();
+            if owners.iter().all(|o| *o < index) {
+                *owners.iter().min().unwrap_or(&index) as i32
+            } else {
+                -1
+            }
+        })
+        .collect()
 }
 
 // AI-FUNC-SUMMARY: Append one field-data array with an explicit component count; side effects: mutates VtuDoc field_data.

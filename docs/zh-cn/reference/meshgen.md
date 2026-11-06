@@ -204,6 +204,7 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `CellCut` / `cut_tet` | `src/meshgen/cut.rs` | §6 的单面片四面体情形表——碎块、其侧属以及界面三角形。 |
 | `orient_positively` / `guarded_dry_run` | `src/meshgen/cut.rs` | 规范定向修正，以及 §6 的受保护试运行（ARB-15）。 |
 | `cut_lattice` / `cut_to_doc` | `src/meshgen/cut.rs` | 运行 S8；把结果编码为 `s08_cut`。 |
+| `curve_shadows` | `src/meshgen/cut.rs` | 对每条锁定曲线，给出覆盖其全部线段的低编号曲线（按端点的精确比特匹配），否则为 -1；写成可选字段 `CurveShadowedBy`，使 `[V9]` 把重复的 S2 曲线计为由承载其网格边的那条曲线承载（a8：972 条声明曲线中有 576 条是这种重复，曾被读成未承载）。 |
 | `FaceMesh` / `face_mesh` / `loop_fan` / `face_centroid` | `src/meshgen/junction.rs` | 升级单元的面如何三角化：冻结表适用处用冻结表，不适用处用其边界环的质心扇。 |
 | `FannedCell` / `fan_cell` / `cell_centroid` / `TET_FACES` | `src/meshgen/junction.rs` | 重新网格化升级单元的共形质心扇（G6-0 采纳的回退方案）。 |
 

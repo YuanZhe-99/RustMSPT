@@ -750,6 +750,7 @@
 | `intern_trace_points` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 每个迹线弦端点只内化一次：在其所在的面边上（`trace_point_on_edge`）或面内部，并记录每个面的弦编号。 |
 | `triangulate_faces` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 按点集和弦对迹线改变的每个面三角剖分；记录失败及原因。 |
 | `commit_attempts` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | `[PLC-PASS]` 统计，并提交每个单元的 §7.4 结果（计划、边界、面三角剖分、拒绝原因）。 |
+| `curve_shadows` | 网格生成 | `src/meshgen/cut.rs` | 对每条锁定曲线给出覆盖其全部线段的低编号曲线，否则 -1（`CurveShadowedBy`，供 `[V9]` 读取）。 |
 | `opposite_edge` | 网格生成 | `src/meshgen/cdt.rs` | 翻转某边会产生的新边（两三角形的对顶点，排序）。`constrained_face_triangulation` 恢复线段时，下一步绝不把这条边立即翻回：那样会恢复原状态，循环直到守卫次数耗尽（a12 在 `auto` 背景下：一个面因此作为种子排除了 5,113 个胞——贴面率 89.2 % -> 99.978 %，覆盖率 45 % -> 99.977 %，77 s -> 5 s）。凡是曾做过这一翻转的运行都不会终止，因此以前成功的面不会改变（矩阵 11 例结果相同）。 |
 | `cell_holds_input_vertex` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 某组分 S8 曲面多边形的顶点是否严格位于格子单元内部（距每个面平面至少 `weld`）。这样的单元即使没有增强面也送进 §7.4：单元内的角点不会在面上留下 §5.2 无法表达的迹线，§6 的表会用一个平面把它切掉（计划 LS-4；背景 12、级数 1 的 a2 与 a4）。 |
 | `assemble_escalated` | 网格生成 | `src/meshgen/cut/assembly.rs` | 组装一个升级单元：经面缓存处理各面，再走 §7.4 计划、面片切分扇或整胞扇，并按 §7.5 标记。 |
