@@ -6086,6 +6086,37 @@ fn check_v13(
     s
 }
 
+// AI-FUNC-SUMMARY: The part of a triangle inside the domain box (Sutherland-Hodgman on its six planes), fanned into triangles; returns Vec<[Vec3; 3]> (empty when nothing is inside, the triangle itself when there is no box); side effects: none.
+fn clip_to_box(t: &[Vec3; 3], domain: Option<(Vec3, Vec3)>) -> Vec<[Vec3; 3]> {
+    let Some((lo, hi)) = domain else { return vec![*t] };
+    let mut poly: Vec<Vec3> = t.to_vec();
+    for axis in 0..3 {
+        for (bound, keep_below) in [([lo.x, lo.y, lo.z][axis], false), ([hi.x, hi.y, hi.z][axis], true)] {
+            if poly.is_empty() {
+                return Vec::new();
+            }
+            let c = |p: &Vec3| [p.x, p.y, p.z][axis];
+            let inside = |p: &Vec3| if keep_below { c(p) <= bound } else { c(p) >= bound };
+            let mut out = Vec::new();
+            for k in 0..poly.len() {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                if inside(&a) {
+                    out.push(a);
+                }
+                if inside(&a) != inside(&b) {
+                    let s = (bound - c(&a)) / (c(&b) - c(&a));
+                    out.push(a.add(b.sub(a).scale(s)));
+                }
+            }
+            poly = out;
+        }
+    }
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    (1..poly.len() - 1).map(|k| [poly[0], poly[k], poly[k + 1]]).collect()
+}
+
 // AI-FUNC-SUMMARY:
 // Purpose: Numerics §6A, checked independently: the frozen effective surface within the profile's bound of the frozen reference it was simplified from, both ways.
 // Inputs: the view, the supplied effective surface (with its reference, when given), the section and the item cap.
@@ -6262,9 +6293,11 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<
 //   box or on it, not lying in a box plane, and inside no closed body of strictly higher precedence - against the
 //   boundary faces of its component near it. The certificate is `effective_surface::certify_triangle`
 //   (convex-corner bound, centroid reject, longest-edge split, budget 4,096). Rejected or UNKNOWN
-//   faces FAIL: UNKNOWN is never a pass. An input triangle only partly visible cannot be certified
-//   against a clipped boundary by this test, so it is counted (`envelope_inputs_unchecked`) and
-//   keeps the section from passing (WARN) rather than being skipped silently.
+//   faces FAIL: UNKNOWN is never a pass. An input triangle crossing the domain box is clipped to
+//   it (a convex part, `clip_to_box`) and its pieces are certified; one partly inside a body of
+//   higher precedence has a non-convex visible part this test cannot clip, so it is counted
+//   (`envelope_inputs_unchecked`) and keeps the section from passing (WARN) rather than being
+//   skipped silently.
 fn check_envelope(
     view: &MeshView,
     boundary: &[BoundaryFace],
@@ -6335,19 +6368,31 @@ fn check_envelope(
                 surfaces.iter().enumerate().any(|(y, c)| y != *x && c.closed && c.priority < surfaces[*x].priority && per_component[y].contains(*p))
             };
             let visible: Vec<bool> = samples.iter().map(|p| inside_box(p) && !hidden(p)).collect();
-            if visible.iter().all(|v| !*v) {
+            if visible.iter().all(|v| !*v) && samples.iter().all(|p| !hidden(p)) && clip_to_box(t, domain).is_empty() {
                 return 4;
             }
-            if !visible.iter().all(|v| *v) {
-                return 3;
+            if samples.iter().any(|p| hidden(p)) {
+                // Partly inside a body of higher precedence: the visible part is not a convex clip,
+                // so it stays counted and keeps the section from passing.
+                return if samples.iter().all(|p| hidden(p)) { 4 } else { 3 };
             }
-            let (lo, hi) = bounds(t);
-            let targets = boundary_index[*x].within(lo, hi);
-            match certify_triangle(*t, &targets, delta, 4096) {
-                Certificate::Accept => 0,
-                Certificate::Reject => 1,
-                Certificate::Unknown => 2,
+            // Visible but crossing the domain box: certify the part inside it, which is convex.
+            let pieces = if visible.iter().all(|v| *v) { vec![*t] } else { clip_to_box(t, domain) };
+            if pieces.is_empty() {
+                return 4;
             }
+            let mut worst = 0u8;
+            for piece in &pieces {
+                let (lo, hi) = bounds(piece);
+                let targets = boundary_index[*x].within(lo, hi);
+                let c = match certify_triangle(*piece, &targets, delta, 4096) {
+                    Certificate::Accept => 0,
+                    Certificate::Reject => 1,
+                    Certificate::Unknown => 2,
+                };
+                worst = if c == 1 || worst == 1 { 1 } else { worst.max(c) };
+            }
+            worst
         })
         .collect();
     let count = |v: &[Certificate], c: Certificate| v.iter().filter(|x| **x == c).count();
@@ -7072,6 +7117,17 @@ mod tests {
         assert_eq!(metric(&loose, "envelope_faces_rejected"), 0.0);
         assert_eq!(metric(&loose, "envelope_faces_unknown"), 0.0);
         assert!(metric(&loose, "envelope_faces_certified") > 0.0);
+    }
+
+    #[test]
+    fn a_triangle_crossing_the_box_is_clipped_to_its_inside_part() {
+        let t = [Vec3::new(0.0, 0.0, 0.5), Vec3::new(2.0, 0.0, 0.5), Vec3::new(0.0, 2.0, 0.5)];
+        let area = |p: &[[Vec3; 3]]| p.iter().map(|t| { let n = t[1].sub(t[0]).cross(t[2].sub(t[0])); 0.5 * n.dot(n).sqrt() }).sum::<f64>();
+        let pieces = clip_to_box(&t, Some((Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0))));
+        // The part inside the unit square: the whole unit square below x + y = 2, area 1.
+        assert!((area(&pieces) - 1.0).abs() < 1e-12, "{}", area(&pieces));
+        assert!(clip_to_box(&t, Some((Vec3::new(5.0, 5.0, 5.0), Vec3::new(6.0, 6.0, 6.0)))).is_empty());
+        assert_eq!(clip_to_box(&t, None), vec![t]);
     }
 
     /// Contracts §5.1: a mesh naming a frozen effective surface is checked against that surface and
