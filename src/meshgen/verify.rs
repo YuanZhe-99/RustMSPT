@@ -6060,7 +6060,17 @@ fn containment(
                 }
                 None => true,
             };
-            let all_samples: Vec<Vec3> = tri_samples(*t, 6).into_iter().filter(inside_box).collect();
+            // **A sample is taken a millionth of the facet's size inside it** (plan M-2.5). The
+            // lattice includes the facet's own edges and corners, and there an adjacent body's face
+            // can run through the point in the plane of the step below: the winding number of a
+            // point in a triangle's plane is a sign-of-zero coin toss (a8: 59 of 65 "uncovered"
+            // samples read no material on either side for exactly that reason).
+            let centroid_t = t[0].add(t[1]).add(t[2]).scale(1.0 / 3.0);
+            let all_samples: Vec<Vec3> = tri_samples(*t, 6)
+                .into_iter()
+                .map(|p| p.add(centroid_t.sub(p).scale(1.0e-6)))
+                .filter(inside_box)
+                .collect();
             if all_samples.is_empty() {
                 return Err(0);
             }
