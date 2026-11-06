@@ -75,7 +75,8 @@ three corners, the cut nodes and trace points on it, and the chords that must be
    and its triangulation already carries it. Every refusal is named; `[PLC-PASS]` prints the counts.
 3. **Fallbacks when §7.4 declines.** The **facet-split fan** splits the frozen boundary soup by each
    facet's cap, closes the pieces and fills each one: from its centroid if it is star-shaped, from a
-   point of its kernel found by a small search, by hull carving if the kernel is empty, or by
+   point of its kernel found by a small search, from one of its own boundary vertices that sees every
+   triangle not incident to it (no node added), by hull carving if the kernel is empty, or by
    tetrahedralising the piece itself. It keeps every boundary triangle, so it is conforming and
    keeps the surface as the shared face. If that is refused too, §7.4 runs once more allowed to
    remove the slab between a bent facet's two triangulations (a facet is planar only to its own

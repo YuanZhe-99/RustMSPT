@@ -4112,6 +4112,46 @@ pub fn facet_split_fan(
                     return None;
                 }
                 if signs.iter().any(|s| *s != signs[0]) || !clear_of(centre) {
+                    // **A boundary vertex can be the apex** (plan M-2.3): a piece star-shaped from
+                    // one of its own vertices is the cone of that vertex over every triangle not
+                    // incident to it - no node is added, so J1 cannot notice. Vertices in key order;
+                    // the first whose every opposite triangle is strictly on one side, and clear of
+                    // its plane by `tol`, is taken.
+                    let mut vertex_order: Vec<u32> = nodes.clone();
+                    vertex_order.sort_by_key(|n| keys.get(*n as usize).copied());
+                    let vertex_fan = vertex_order.iter().find_map(|v| {
+                        let apex = points[*v as usize];
+                        let opposite: Vec<[u32; 3]> =
+                            piece.iter().filter(|t| !t.contains(v)).copied().collect();
+                        if opposite.is_empty() {
+                            return None;
+                        }
+                        let mut sign = 0i8;
+                        for t in &opposite {
+                            let (a, b, c) =
+                                (points[t[0] as usize], points[t[1] as usize], points[t[2] as usize]);
+                            let side = crate::meshgen::predicates::orient3d_filtered(a, b, c, apex).0;
+                            if side == 0 || (sign != 0 && side != sign) {
+                                return None;
+                            }
+                            sign = side;
+                            let n = b.sub(a).cross(c.sub(a));
+                            let len = n.dot(n).sqrt();
+                            if !(len > 0.0) || (n.dot(apex.sub(a)) / len).abs() <= tol {
+                                return None;
+                            }
+                        }
+                        Some((*v, opposite))
+                    });
+                    if let Some((v, opposite)) = vertex_fan {
+                        note_split("a non-star piece was fanned from one of its own vertices");
+                        for t in opposite {
+                            tets.push([t[0], t[1], t[2], v]);
+                            regions.push(region as u32);
+                        }
+                        summed += soup_volume(piece, points);
+                        continue;
+                    }
                     // No apex sees the whole piece: tetrahedralise its hull with the piece as a
                     // constraint and carve off the outside (`fill_non_convex`). When that stalls on
                     // piece edges that are all inside the cell, ask the caller to split them.
