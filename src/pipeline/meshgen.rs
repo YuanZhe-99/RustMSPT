@@ -62,6 +62,38 @@ fn stage_time(name: &str, started: Instant) -> Instant {
     Instant::now()
 }
 
+// AI-FUNC-SUMMARY: Plan LS-1: refuse the run when the process peak has passed `resources.memory_limit_mb`; returns Ok or InvalidMesh naming `budget_exceeded`, the stage and the peak; side effects: none.
+// Notes: The peak (VmHWM) is monotone, so a check at a later stage still sees an earlier breach; it
+//   is asked at the stages that raise it most (S4, S5, S8, S9). Where the peak cannot be read the
+//   limit is not checked, and the run says so once.
+fn check_memory(limit_mb: Option<u64>, stage: &str) -> Result<()> {
+    let Some(limit) = limit_mb else { return Ok(()) };
+    match crate::pipeline::timing::peak_rss_bytes() {
+        Some(bytes) if bytes > limit * 1024 * 1024 => Err(RustMsptError::InvalidMesh(format!(
+            "budget_exceeded: meshgen.resources.memory_limit_mb = {limit} MB passed by {stage} (process peak {} MB); no mesh is delivered",
+            bytes / (1024 * 1024)
+        ))),
+        Some(_) => Ok(()),
+        None => {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| println!("[RESOURCES] the process peak cannot be read here; memory_limit_mb is not checked"));
+            Ok(())
+        }
+    }
+}
+
+// AI-FUNC-SUMMARY: Plan LS-1: refuse a document with more tets than `resources.max_tets`; returns Ok or InvalidMesh naming `budget_exceeded`; side effects: none.
+fn check_tets(limit: Option<u64>, stage: &str, doc: &crate::io::vtu::VtuDoc) -> Result<()> {
+    let Some(limit) = limit else { return Ok(()) };
+    let tets = doc.types.iter().filter(|t| **t == crate::io::vtu::VTK_TETRA).count() as u64;
+    if tets > limit {
+        return Err(RustMsptError::InvalidMesh(format!(
+            "budget_exceeded: {stage} produced {tets} tets, over meshgen.resources.max_tets = {limit}; no mesh is delivered"
+        )));
+    }
+    Ok(())
+}
+
 // AI-FUNC-SUMMARY:
 // Purpose: Pipeline wrapper for the `mesh` subcommand; holds the parsed MeshGenConfig.
 // Side effects: None until run().
@@ -154,6 +186,12 @@ fn compute_config_hash(p: &crate::config::meshgen::MeshGenParams) -> u64 {
     p.sizing.grading.to_bits().hash(&mut hasher);
     p.sizing.gap_cells.to_bits().hash(&mut hasher);
     p.sizing.curve_cells.to_bits().hash(&mut hasher);
+    // Plan LS-1: the fidelity mode was never hashed, so an approximate run carried the exact
+    // run's ConfigHash. Stated values only, so a config omitting the new blocks keeps its old order.
+    format!("{:?}", p.fidelity.mode).hash(&mut hasher);
+    p.fidelity.tolerance_frac.to_bits().hash(&mut hasher);
+    p.cpu_max.hash(&mut hasher);
+    p.resources.hash(&mut hasher);
     // The ladder enters the hash only when stated, so a config without it hashes as before.
     if let Ok(Resolution { ladder: Some(l), .. }) = p.resolution() {
         l.h_bg.to_bits().hash(&mut hasher);
@@ -222,7 +260,33 @@ impl Pipeline for MeshGenPipeline {
     fn run(&self) -> Result<()> {
         let p = &self.config.meshgen;
         p.validate()?;
+        // Plan LS-1: one worker budget for every parallel section of the run.
+        crate::pipeline::run_in_cpu_pool("meshgen", p.cpu_max, || self.run_in_pool())
+    }
+}
+
+impl MeshGenPipeline {
+    // AI-FUNC-SUMMARY: The `mesh` pipeline body, run inside the pool `run` installs; returns Ok or the stage's error; side effects: as `run`.
+    fn run_in_pool(&self) -> Result<()> {
+        let p = &self.config.meshgen;
         let resolution = p.resolution()?;
+        if let Some(limit) = p.resources.max_background_cells {
+            let cells: u64 = match &resolution.ladder {
+                Some(l) => l.counts.iter().map(|c| *c as u64).product(),
+                None => (0..3)
+                    .map(|a| {
+                        let extent = (p.domain.max[a] - p.domain.min[a]).abs();
+                        let diag = (0..3).map(|k| (p.domain.max[k] - p.domain.min[k]).powi(2)).sum::<f64>().sqrt();
+                        (extent / (resolution.h_max_frac * diag)).ceil().max(1.0) as u64
+                    })
+                    .product(),
+            };
+            if cells > limit {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "budget_exceeded: the background asks for {cells} cells, over meshgen.resources.max_background_cells = {limit}"
+                )));
+            }
+        }
         if let Some(l) = &resolution.ladder {
             let est_leaves: u64 = l.counts.iter().map(|c| *c as u64).product();
             println!(
@@ -656,6 +720,7 @@ impl Pipeline for MeshGenPipeline {
                 Some(l) => l.root_level + l.level,
                 None => SizingOptions::default().max_level,
             },
+            max_leaves: p.resources.max_leaf_cells.map(|n| n as usize).unwrap_or(SizingOptions::default().max_leaves),
             ..Default::default()
         };
         // The chord rules read the *input* tessellation (`cs`/`fs`); the curve rule reads
@@ -910,6 +975,7 @@ impl Pipeline for MeshGenPipeline {
         // clause. The cap bounds cost, not correctness.
         let mut k1_extra: Vec<SizingSource> = Vec::new();
         let mut k1_passes = 0usize;
+        let k1_max_passes = p.resources.max_adaptation_rounds.map(|n| n as usize).unwrap_or(K1_MAX_PASSES);
         // S6's ray-parity classifier is a function of the surface alone: built once for every K1
         // pass. The cut's classifier (restricted to active faces, coplanar facets merged) is
         // built on the first pass and kept in `final_classifier`.
@@ -932,12 +998,14 @@ impl Pipeline for MeshGenPipeline {
             let sizing_lookup = SizingLookup::build(pass_sources, &sizing_options);
             let sizing_field = build_sizing_field(&sizing_lookup, &sizing_options);
             clock = stage_time("S4-field", clock);
+            check_memory(p.resources.memory_limit_mb, "S4")?;
 
             let (balanced, balance_splits) = balance_octree(&sizing_field);
             clock = stage_time("S5-balance", clock);
             let lattice =
                 build_lattice_with_splits(&balanced, &LatticeOptions::default(), balance_splits)?;
             clock = stage_time("S5-lattice", clock);
+            check_memory(p.resources.memory_limit_mb, "S5")?;
 
             let classification = classify_lattice_memo(
                 &lattice,
@@ -1181,7 +1249,7 @@ impl Pipeline for MeshGenPipeline {
                     binding += 1;
                 }
             }
-            if binding > 0 && k1_passes < K1_MAX_PASSES {
+            if binding > 0 && k1_passes < k1_max_passes {
                 k1_passes += 1;
                 println!(
                     "[S7/K1] pass {k1_passes}: {} escalation(s) reported, {binding} refinable; rebuilding S4-S7 one level finer",
@@ -1191,7 +1259,7 @@ impl Pipeline for MeshGenPipeline {
             }
             if binding > 0 {
                 println!(
-                    "[S7/K1] {} escalation(s) still open after {K1_MAX_PASSES} pass(es); the cells go to S8 (SPEC §5.1 second clause)",
+                    "[S7/K1] {} escalation(s) still open after {k1_max_passes} pass(es); the cells go to S8 (SPEC §5.1 second clause)",
                     snapped.refine_requests.len()
                 );
             } else if !snapped.refine_requests.is_empty() {
@@ -1460,6 +1528,7 @@ impl Pipeline for MeshGenPipeline {
             return Err(RustMsptError::InvalidMesh(format!("S8: {failure}")));
         }
         clock = stage_time("S8", clock);
+        check_memory(p.resources.memory_limit_mb, "S8")?;
         println!(
             "[S8/G6-2] cut: {} of {} cell(s) cut ({} A / {} B / {} C / {} D; {} by a welded sheet), {} cut node(s), {} -> {} tets, {} interface face(s)",
             cut.stats.n_cut_cells,
@@ -1552,6 +1621,7 @@ impl Pipeline for MeshGenPipeline {
         // One document for s08 and s11: S9 (quality) does not exist yet, so the final mesh IS the
         // cut, relabelled as stage 11 and written to the delivered path (plan M-6.2).
         let mut doc = cut_to_doc(&cut, &clipped.components);
+        check_tets(p.resources.max_tets, "S8", &doc)?;
         // The document carries everything later stages read from the cut.
         drop(cut);
         for point in &mut doc.points {
@@ -1604,6 +1674,11 @@ impl Pipeline for MeshGenPipeline {
             &mut doc,
             &crate::meshgen::improve::ImproveOptions {
                 weld: 0.1 * eps * domain_diag,
+                max_passes: p
+                    .resources
+                    .max_quality_passes
+                    .map(|n| n as usize)
+                    .unwrap_or(crate::meshgen::improve::ImproveOptions::default().max_passes),
                 ..Default::default()
             },
             (p.fidelity.mode == crate::config::meshgen::FidelityMode::Approximate).then(|| {
@@ -1628,6 +1703,8 @@ impl Pipeline for MeshGenPipeline {
             improved.worst_ar_after
         );
         clock = stage_time("S9", clock);
+        check_memory(p.resources.memory_limit_mb, "S9")?;
+        check_tets(p.resources.max_tets, "S9", &doc)?;
 
         // --- S10/S11: partitions are in the document (`partition_tets`); the export ---
         // The lattice's hull is the domain box (each axis stretched to whole cells, plan M-6.2), so

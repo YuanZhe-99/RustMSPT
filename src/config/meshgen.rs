@@ -319,12 +319,60 @@ pub struct MeshGenFidelity {
     pub mode: FidelityMode,
     #[serde(default = "default_fidelity_tolerance")]
     pub tolerance_frac: f64,
+    /// Plan LS-1: the proposed approximate profile. Parsed so a config can name it, refused by
+    /// `validate` until its effective surface and certificate exist (LS-2/LS-3). Absent keeps the
+    /// legacy semantics of `mode`.
+    #[serde(default)]
+    pub strategy: Option<FidelityStrategy>,
+    /// Plan LS-1: the per-material volume error the proposed profile would allow; only with `strategy`.
+    #[serde(default)]
+    pub volume_error_rel: Option<f64>,
+}
+
+// AI-FUNC-SUMMARY: `fidelity.strategy` (plan LS-1): the proposed approximate profiles; side effects: none.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum FidelityStrategy {
+    FeatureEnvelope,
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Plan LS-1's deterministic resource limits (`meshgen.resources`), every one optional.
+// Side effects: None.
+// Notes: A limit the run reaches is a refusal (`budget_exceeded`), never a quietly worse mesh.
+//   Enforced: `max_background_cells` (preflight), `max_leaf_cells` (the sizing octree's leaf
+//   budget), `max_adaptation_rounds` (invariant K1's refine-and-retry passes), `max_quality_passes`
+//   (S9), `max_tets` (after S8 and after S9) and `memory_limit_mb` (the process peak, checked at every
+//   stage). `max_steiner_per_cell`, `max_plc_attempts_per_cell` and `max_certificate_subtriangles`
+//   name limits of machinery that does not exist yet (LS-3/LS-4), so `validate` refuses them rather
+//   than accept a limit nothing enforces.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct MeshGenResources {
+    #[serde(default)]
+    pub max_background_cells: Option<u64>,
+    #[serde(default)]
+    pub max_leaf_cells: Option<u64>,
+    #[serde(default)]
+    pub max_tets: Option<u64>,
+    #[serde(default)]
+    pub max_steiner_per_cell: Option<u64>,
+    #[serde(default)]
+    pub max_plc_attempts_per_cell: Option<u64>,
+    #[serde(default)]
+    pub max_adaptation_rounds: Option<u64>,
+    #[serde(default)]
+    pub max_quality_passes: Option<u64>,
+    #[serde(default)]
+    pub max_certificate_subtriangles: Option<u64>,
+    #[serde(default)]
+    pub memory_limit_mb: Option<u64>,
 }
 
 impl Default for MeshGenFidelity {
     // AI-FUNC-SUMMARY: Exact mode with the default tolerance (used only when switched to approximate); returns MeshGenFidelity; side effects: none.
     fn default() -> Self {
-        Self { mode: FidelityMode::Exact, tolerance_frac: default_fidelity_tolerance() }
+        Self { mode: FidelityMode::Exact, tolerance_frac: default_fidelity_tolerance(), strategy: None, volume_error_rel: None }
     }
 }
 
@@ -406,8 +454,15 @@ pub enum InterfaceExport {
 //   parse-time rejects frozen in the plan (domain positivity, the eps/t_sheet/t_layer
 //   ordering, duplicate component overrides).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MeshGenParams {
     pub inputs: Vec<MeshGenInput>,
+    /// Plan LS-1: one worker budget for the whole run (absent or -1: every available worker).
+    #[serde(default)]
+    pub cpu_max: Option<i32>,
+    /// Plan LS-1: deterministic work and memory limits (`MeshGenResources`).
+    #[serde(default)]
+    pub resources: MeshGenResources,
     pub domain: MeshGenDomain,
     #[serde(default)]
     pub sizing: MeshGenSizing,
@@ -590,6 +645,49 @@ impl MeshGenParams {
     //   Also rejects duplicate resolved input priorities and duplicate
     //   materials.by_component keys ("duplicate component overrides").
     pub fn validate(&self) -> Result<()> {
+        if let Some(strategy) = self.fidelity.strategy {
+            return Err(RustMsptError::InvalidConfig(format!(
+                "meshgen.fidelity.strategy: {strategy:?} is a proposed profile (plan LS-1..LS-3) whose effective surface and \
+                 error certificate are not implemented yet; omit `strategy` for the legacy semantics of `mode`"
+            )));
+        }
+        if let Some(v) = self.fidelity.volume_error_rel {
+            return Err(RustMsptError::InvalidConfig(format!(
+                "meshgen.fidelity.volume_error_rel ({v}) belongs to `fidelity.strategy`, which is not implemented yet (plan LS-1)"
+            )));
+        }
+        if let Some(c) = self.cpu_max {
+            if c != -1 && c < 1 {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "meshgen.cpu_max must be -1 (every worker) or >= 1, got {c}"
+                )));
+            }
+        }
+        let r = &self.resources;
+        for (name, value) in [
+            ("max_steiner_per_cell", r.max_steiner_per_cell),
+            ("max_plc_attempts_per_cell", r.max_plc_attempts_per_cell),
+            ("max_certificate_subtriangles", r.max_certificate_subtriangles),
+        ] {
+            if value.is_some() {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "meshgen.resources.{name} limits machinery that is not implemented yet (plan LS-3/LS-4); \
+                     a limit nothing enforces is refused rather than accepted"
+                )));
+            }
+        }
+        for (name, value) in [
+            ("max_background_cells", r.max_background_cells),
+            ("max_leaf_cells", r.max_leaf_cells),
+            ("max_tets", r.max_tets),
+            ("max_adaptation_rounds", r.max_adaptation_rounds),
+            ("max_quality_passes", r.max_quality_passes),
+            ("memory_limit_mb", r.memory_limit_mb),
+        ] {
+            if value == Some(0) && name != "max_adaptation_rounds" && name != "max_quality_passes" {
+                return Err(RustMsptError::InvalidConfig(format!("meshgen.resources.{name} must be >= 1, got 0")));
+            }
+        }
         if !(self.fidelity.tolerance_frac > 0.0 && self.fidelity.tolerance_frac < 0.1) {
             return Err(RustMsptError::InvalidConfig(format!(
                 "meshgen.fidelity.tolerance_frac must be in (0, 0.1), got {}",

@@ -1,6 +1,6 @@
 # SPEC — Mesh generation: numerical robustness freeze (subtask G0-2)
 
-**Status:** frozen (rev 1.3.1, 2026-10-17; §6.1's G1 repair for converted inputs landed as the first piece of rev 1.4, 2026-10-19 — recorded, not yet the M-0.2 rev 1.4: S2's near-coplanar rule (D-27) and the rounding-collinear constraint split (D-28). rev 1.3, 2026-09-23 — audited against the code at `891badc`; §1.3 names every as-built constant outside the ladder; §1.5 freezes the four roles of a coordinate — identity key, ordering key, geometric coordinate, error metric; §6.1's certificate G1 is qualified for converted inputs (D-13); §10 gains the audit record; §11's open items are re-stated. rev 1.2; G2-3 boundary/default/C3 dual-ratio record added 2026-07-28). Normative for all `src/meshgen/` and
+**Status:** frozen (rev 1.3.2, 2026-11-06: §6A, the proposed error budget of an approximate profile, plan LS-1; rev 1.3.1, 2026-10-17; §6.1's G1 repair for converted inputs landed as the first piece of rev 1.4, 2026-10-19 — recorded, not yet the M-0.2 rev 1.4: S2's near-coplanar rule (D-27) and the rounding-collinear constraint split (D-28). rev 1.3, 2026-09-23 — audited against the code at `891badc`; §1.3 names every as-built constant outside the ladder; §1.5 freezes the four roles of a coordinate — identity key, ordering key, geometric coordinate, error metric; §6.1's certificate G1 is qualified for converted inputs (D-13); §10 gains the audit record; §11's open items are re-stated. rev 1.2; G2-3 boundary/default/C3 dual-ratio record added 2026-07-28). Normative for all `src/meshgen/` and
 `src/gpu/meshgen_*` work.
 **Date:** 2026-07-24 (rev 1.3: 2026-09-23)
 **Subtask:** G0-2 (Phase G0, tier T3) of [`PLAN_mesh_generation.md`](PLAN_mesh_generation.md); the rev 1.3 audit is that plan's M-0.1.
@@ -616,6 +616,26 @@ commit within the plan Appendix B.2 tolerances; topology, labels, and tables are
 in both modes.
 
 ---
+
+## 6A. Error budget of an approximate profile — proposed (rev 1.3.2, 2026-11-06, plan LS-1)
+
+Not implemented; frozen here so the implementation (plan LS-2/LS-3) has one contract to meet.
+`D` is the domain diagonal and `δ_total = fidelity.tolerance_frac · D` the user's bound. Three
+surfaces are kept apart and none is reconstructed from the output: `G_input` (the files, hashed),
+`G_ref` (conditioned, arranged, priority-resolved and box-clipped — geometry §15A) and `G_eff` (the
+simplified meshing surface, frozen and hashed before S3).
+
+1. **Conditioning spends budget.** If conditioning moves visible input by at most `δ_cond`, the
+   model budget is `δ_model = δ_total − δ_cond`; negative is a refusal, not a warning. A repair
+   that changes topology or has no displacement certificate makes the run uncertified against the
+   original input, and the report says so.
+2. **Split.** `δ_eff ≤ δ_model / 2` for `d_H(G_ref, G_eff)` and `δ_move ≤ δ_model / 2` for
+   `d_H(∂M, G_eff)`; the first landing sets `δ_move = 0` (S9 keeps exact constraints on `G_eff`).
+3. **Checked independently.** `d_H(∂M, G_ref) ≤ δ_model` and `d_H(∂M, visible(G_input)) ≤ δ_total`
+   are verified by the verifier's own computation, per patch and side, so another wall cannot
+   satisfy a patch's bound. A bound the certificate cannot decide is UNKNOWN and never PASS.
+4. `envelope.eps_frac` is the numerical scale of §1–§6 and is **not** part of this budget; no
+   predicate, weld quantum or node key changes to meet it.
 
 ## 7. Crate evaluations (executed)
 

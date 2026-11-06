@@ -372,3 +372,77 @@ fn fidelity_defaults_to_exact_and_validates_its_tolerance() {
     assert!(overrides("fidelity: { mode: approximate, tolerance_frac: 0.0 }").validate().is_err());
     assert!(overrides("fidelity: { mode: approximate, tolerance_frac: 0.5 }").validate().is_err());
 }
+
+// --- plan LS-1: one worker budget, resource limits, the proposed profile -------------------
+
+#[test]
+fn a_misspelled_top_level_key_is_refused() {
+    let text = "meshgen:\n  inputs:\n    - stl: data/input/particles.stl\n  domain: { min: [0,0,0], max: [1,1,1] }\n  output: { vtu: data/output/mesh.vtu }\n  resoures: { max_tets: 10 }\n";
+    let err = serde_yaml::from_str::<MeshGenConfig>(text).unwrap_err().to_string();
+    assert!(err.contains("resoures"), "{err}");
+    let text = "meshgen:\n  inputs:\n    - stl: data/input/particles.stl\n  domain: { min: [0,0,0], max: [1,1,1] }\n  output: { vtu: data/output/mesh.vtu }\n  resources: { max_tet: 10 }\n";
+    let err = serde_yaml::from_str::<MeshGenConfig>(text).unwrap_err().to_string();
+    assert!(err.contains("max_tet"), "{err}");
+}
+
+#[test]
+fn cpu_max_and_enforced_limits_validate() {
+    let p = overrides("cpu_max: 2\nresources: { max_tets: 1000, max_leaf_cells: 5000, max_background_cells: 64, max_adaptation_rounds: 0, max_quality_passes: 0, memory_limit_mb: 512 }\n");
+    p.validate().unwrap();
+    assert_eq!(p.cpu_max, Some(2));
+    assert_eq!(p.resources.max_tets, Some(1000));
+    overrides("cpu_max: -1\n").validate().unwrap();
+    let err = overrides("cpu_max: 0\n").validate().unwrap_err().to_string();
+    assert!(err.contains("cpu_max"), "{err}");
+    let err = overrides("resources: { max_tets: 0 }\n").validate().unwrap_err().to_string();
+    assert!(err.contains("max_tets"), "{err}");
+}
+
+#[test]
+fn a_limit_nothing_enforces_and_the_proposed_profile_are_refused() {
+    for fragment in [
+        "resources: { max_steiner_per_cell: 64 }\n",
+        "resources: { max_plc_attempts_per_cell: 3 }\n",
+        "resources: { max_certificate_subtriangles: 1000000 }\n",
+    ] {
+        let err = overrides(fragment).validate().unwrap_err().to_string();
+        assert!(err.contains("not implemented"), "{fragment}: {err}");
+    }
+    let err = overrides("fidelity: { mode: approximate, strategy: feature_envelope }\n").validate().unwrap_err().to_string();
+    assert!(err.contains("strategy"), "{err}");
+    let err = overrides("fidelity: { volume_error_rel: 0.01 }\n").validate().unwrap_err().to_string();
+    assert!(err.contains("volume_error_rel"), "{err}");
+}
+
+#[test]
+fn a_run_over_its_tet_budget_delivers_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let stl = temp.path().join("triangle.stl");
+    let output = temp.path().join("mesh.vtu");
+    save_stl(
+        &stl,
+        &Mesh {
+            vertices: vec![Vec3::new(0.1, 0.1, 0.5), Vec3::new(0.9, 0.1, 0.5), Vec3::new(0.5, 0.9, 0.5)],
+            faces: vec![Triangle { a: 0, b: 1, c: 2 }],
+        },
+        "triangle",
+    )
+    .unwrap();
+    let text = format!(
+        "meshgen:\n  inputs:\n    - stl: {}\n  domain: {{ min: [0,0,0], max: [1,1,1] }}\n  cpu_max: 1\n  resources: {{ max_tets: 10 }}\n  output: {{ vtu: {} }}\n",
+        stl.display(),
+        output.display(),
+    );
+    let conf: MeshGenConfig = serde_yaml::from_str(&text).unwrap();
+    let err = MeshGenPipeline { config: conf }.run().unwrap_err().to_string();
+    assert!(err.contains("budget_exceeded") && err.contains("max_tets"), "{err}");
+    assert!(!output.exists(), "a refused run must not deliver a mesh");
+}
+
+#[test]
+fn a_background_over_its_budget_is_refused_before_meshing() {
+    let text = "meshgen:\n  inputs:\n    - stl: data/input/__does_not_exist__.stl\n  domain: { min: [0,0,0], max: [1,1,1] }\n  sizing: { background: { cells: 24 }, max_level: 1 }\n  resources: { max_background_cells: 1000 }\n  output: { vtu: data/output/mesh.vtu }\n";
+    let conf: MeshGenConfig = serde_yaml::from_str(text).unwrap();
+    let err = MeshGenPipeline { config: conf }.run().unwrap_err().to_string();
+    assert!(err.contains("budget_exceeded") && err.contains("13824"), "{err}");
+}

@@ -4,6 +4,10 @@
 # The pipeline validates these fields up front (see MeshGenParams::validate); the
 # parse-time rejects frozen in PLAN §6.3 are enforced there, not assumed.
 meshgen:
+  # cpu_max: -1              # plan LS-1: one worker budget for the whole run (-1: every worker)
+  # resources:               # plan LS-1: limits; reaching one is `budget_exceeded`, no mesh
+  #   max_tets: 4000000
+  #   memory_limit_mb: 4096
   inputs:
     - stl: data/input/particles.stl
     # priority defaults to 0 for EVERY input; lower = higher priority. Inputs sharing a

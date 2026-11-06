@@ -1,6 +1,6 @@
 # SPEC — Mesh generation: data contracts freeze (subtask G0-3)
 
-**Status:** frozen (rev 1.4, schema v1, 2026-10-17 — plan M-0.2's contract half for what landed: `mesh` writes the stage-11 document at the configured path with `<stem>_contract.vtu` and an Abaqus INP (§1); `FaceTagSideElems` is the geometric `(elem⁺, elem⁻)` pair and `FaceTagOrientation` names each member's inside (§2.3, D-13 closed); `[V10]` and `[V11]` are implemented (§4); `output.interface: split` and its node map (D-28). `SchemaVersion` stays 1 — no array was added, renamed or retyped. rev 1.3.1, schema v1, 2026-09-26 — plan M-1.0 builds the verifier half of §4.2–§4.4 and §4.1's determinism clause, and adds four `[V3]` codes, `V6.undeclared_boundary`, `V12.contract`, and the delivered-file skips D-18 asked for; D-8..D-11, D-17 and D-18 are closed and D-22..D-25 record what the build found. rev 1.3, schema v1, 2026-09-23 — audited against the code at `891badc`: §4's severities and gates are stated as normative with every as-built departure recorded; §4.2 (contract validation), §4.3 (the item cap and the exit status) and §4.4 (the domain at the final stage) are new; §5's P3 row is re-stated as containment with the corner test as its necessary half; §2.5 lists the non-contract diagnostic arrays; §6 brings the fixture table to the fourteen committed files; §8 gains the audit record; §9 gains D-8..D-17. `SchemaVersion` stays 1 — no array name, type, sentinel or encoding changed. rev 1.2, schema v1; additive G2 diagnostic orientation field recorded 2026-07-28; **rev 1.2 2026-08-15: §4 gains `[V13]` and §5 the P3 rows (plan P-1.1); §1 changes which file is the deliverable (plan P-2.1 / R4)** — the contract document's schema is untouched by both, so `SchemaVersion` stays 1). Normative for `src/io/vtu.rs`,
+**Status:** frozen (rev 1.5, 2026-11-06 — plan LS-1: §5.1 profiles, `cpu_max`, `resources` limits and the `budget_exceeded` refusal; rev 1.4, schema v1, 2026-10-17 — plan M-0.2's contract half for what landed: `mesh` writes the stage-11 document at the configured path with `<stem>_contract.vtu` and an Abaqus INP (§1); `FaceTagSideElems` is the geometric `(elem⁺, elem⁻)` pair and `FaceTagOrientation` names each member's inside (§2.3, D-13 closed); `[V10]` and `[V11]` are implemented (§4); `output.interface: split` and its node map (D-28). `SchemaVersion` stays 1 — no array was added, renamed or retyped. rev 1.3.1, schema v1, 2026-09-26 — plan M-1.0 builds the verifier half of §4.2–§4.4 and §4.1's determinism clause, and adds four `[V3]` codes, `V6.undeclared_boundary`, `V12.contract`, and the delivered-file skips D-18 asked for; D-8..D-11, D-17 and D-18 are closed and D-22..D-25 record what the build found. rev 1.3, schema v1, 2026-09-23 — audited against the code at `891badc`: §4's severities and gates are stated as normative with every as-built departure recorded; §4.2 (contract validation), §4.3 (the item cap and the exit status) and §4.4 (the domain at the final stage) are new; §5's P3 row is re-stated as containment with the corner test as its necessary half; §2.5 lists the non-contract diagnostic arrays; §6 brings the fixture table to the fourteen committed files; §8 gains the audit record; §9 gains D-8..D-17. `SchemaVersion` stays 1 — no array name, type, sentinel or encoding changed. rev 1.2, schema v1; additive G2 diagnostic orientation field recorded 2026-07-28; **rev 1.2 2026-08-15: §4 gains `[V13]` and §5 the P3 rows (plan P-1.1); §1 changes which file is the deliverable (plan P-2.1 / R4)** — the contract document's schema is untouched by both, so `SchemaVersion` stays 1). Normative for `src/io/vtu.rs`,
 `src/meshgen/verify.rs`, `src/geometry/render_scene.rs`, and every producer of a
 contract VTU.
 **Date:** 2026-07-28 (rev 1.3: 2026-09-23)
@@ -558,6 +558,48 @@ surface" as the effective surface once D-6 is decided.
 > MG-02 cube, a re-triangulated coplanar boundary (contained), a chord across an input crease
 > (not contained), a missing closed body and a missing open sheet (boundary missing), a
 > priority-hidden body (not missing).
+
+### 5.1 Profiles, resources and refusals — normative (rev 1.5, 2026-11-06, plan LS-1)
+
+**Profiles.** A run is judged against exactly one profile, named in the report beside every
+gate; PASS counts of two profiles are never compared.
+
+| Profile | Selected by | What §5's table means |
+|---|---|---|
+| `exact` (default) | `fidelity.mode: exact` | every row as written, against the effective input surface |
+| `approximate-legacy` | `fidelity.mode: approximate`, no `strategy` | S9 may move nodes on smooth parts of a surface; faces it touches stay within `tolerance_frac · D` of the input; sharp edges, curves, box planes and topology rows unchanged |
+| `feature_envelope` (proposed) | `fidelity.strategy: feature_envelope` | hard rows (topology, conformity, curves, corners, contacts) unchanged; smooth patches carry a two-sided bound `δ_total = tolerance_frac · D` split as `δ_cond + δ_eff + δ_move` (numerics §6A, geometry §15A) and a per-material volume bound `volume_error_rel`. **Not implemented**: the config parser accepts the words and `validate` refuses them until the effective surface (LS-2) and its certificate (LS-3) exist |
+
+A profile never relaxes `[V1]`/`[V3]`, `[V6]`, `[V9]` or the material labels, and the exact
+profile's `[V13]` FAIL is never turned into a WARN by another profile.
+
+**Input-forced quality (owner decision D-7, provisional).** `[V4]` counts a tet whose every
+sub-floor dihedral lies on a declared-curve edge between two interface faces as
+`below_floor_input_forced` and reports it as `V4.input_forced` (INFO, with the forcing angle),
+not as `V4.min_dihedral`. This is the `quality_conflict` status below, reported per element.
+
+**Resources.** `meshgen.cpu_max` (absent or −1: every worker; else ≥ 1) is one worker budget for
+the whole run; the output does not depend on it (R-P2). `meshgen.resources` holds deterministic
+limits, each optional:
+
+| Field | Enforced at | Meaning |
+|---|---|---|
+| `max_background_cells` | preflight | the background the configuration asks for: the ladder's counts, else `ceil(E_i / (h_max_frac · D))` per axis |
+| `max_leaf_cells` | S4 | the sizing octree's leaf budget |
+| `max_adaptation_rounds` | S4–S7 | invariant K1's refine-and-retry passes (0 allowed) |
+| `max_quality_passes` | S9 | S9's passes (0 allowed) |
+| `max_tets` | after S8, after S9 | tets in the document |
+| `memory_limit_mb` | S4, S5, S8, S9 | the process peak (VmHWM); unchecked, and said so, where the peak cannot be read |
+| `max_steiner_per_cell`, `max_plc_attempts_per_cell`, `max_certificate_subtriangles` | — | name limits of machinery that does not exist yet; **refused** by `validate`, because a limit nothing enforces must not be accepted |
+
+Unknown keys under `meshgen:` and under `resources:` are refused (typos fail).
+
+**Refusals.** A run that reaches a limit stops with an error naming the status, the limit and
+the stage, and delivers no mesh (snapshots already written stay as diagnostics). Status names:
+`budget_exceeded` (implemented); `resolution_limited`, `feature_recovery_failed` and
+`quality_conflict` (proposed for LS-4/LS-5; until then their cases are the `[S7/K1]` floor
+report, `[V9]` and `V4.input_forced`). Exit status 0 and a written VTU are not "complete":
+completeness is the delivered file's verification.
 
 ---
 
