@@ -118,9 +118,9 @@ pub struct MeshGenSizing {
     pub gap_cells: f64,
     pub curve_cells: f64,
     /// The background lattice (plan M-1.8, R-E4): `{cells: n}`, `{cells: [nx, ny, nz]}`,
-    /// `{size: model units}`, `{size_frac: of the diagonal}`, or `auto` (M-4.6).
+    /// `{size: model units}`, `{size_frac: of the diagonal}`, or `auto` (`AUTO_BACKGROUND_FRAC` of the diagonal, plan LS-5).
     pub background: Option<BackgroundSpec>,
-    /// The number of refinement levels below the background, or `auto` (M-4.6).
+    /// The number of refinement levels below the background, or `auto` (`AUTO_MAX_LEVEL`, plan LS-5).
     pub max_level: Option<LevelSpec>,
     /// Whether `h_max_frac` or `h_min_frac` was written in the config (not defaulted): the
     /// fractions and the ladder are mutually exclusive, and only an explicit key can conflict.
@@ -210,6 +210,14 @@ pub enum LevelSpec {
 /// `SIZING_MAX_LEVEL` restated as a cap on `L`.
 pub const RESOLUTION_MAX_LEVEL: u32 = 12;
 
+/// `background: auto` (plan LS-5, first version): the master plan's far-field edge, `0.05` of the
+/// domain diagonal, fitted to the box. Deliberately not derived from the finest feature: a
+/// background chasing the smallest gap or radius is refinement moved out of sight (supplement §2.3).
+pub const AUTO_BACKGROUND_FRAC: f64 = 0.05;
+
+/// `max_level: auto` (plan LS-5, first version): at most two levels below the background.
+pub const AUTO_MAX_LEVEL: u32 = 2;
+
 // AI-FUNC-SUMMARY:
 // Purpose: The resolution ladder a config states (plan M-1.8): background edge, level, realised counts, the octree root and levels.
 // Notes: Lengths `*_frac` are in the normalized frame (the domain diagonal is 1), which is the
@@ -226,6 +234,9 @@ pub struct Ladder {
     pub root_frac: f64,
     /// Each input's own level (plan M-1.8 (c)), in input order; the global level where unstated.
     pub input_levels: Vec<u32>,
+    /// Whether the background / the level came from `auto` (reported, never a different rule).
+    pub background_auto: bool,
+    pub level_auto: bool,
 }
 
 /// What the sizing stages read: the two bounds, and the ladder when one was stated.
@@ -445,7 +456,7 @@ impl MeshGenInput {
 impl MeshGenParams {
     // AI-FUNC-SUMMARY:
     // Purpose: Resolve the stated resolution (plan M-1.8): the two fractions, or the background-and-level ladder, into the bounds every sizing stage reads.
-    // Returns: Resolution, or InvalidConfig naming the conflict (both forms given, one half of the ladder alone, `auto` before M-4.6, an inconsistent triple, a level past the cap or the index width, an input level above the global one).
+    // Returns: Resolution, or InvalidConfig naming the conflict (both forms given, one half of the ladder alone, a word other than `auto`, an inconsistent triple, a level past the cap or the index width, an input level above the global one).
     // Side effects: None.
     // Notes: `cells: [nx, ny, nz]` takes `h_bg = max_i E_i / n_i` and is accepted iff every axis
     //   realises its count; the reject names the consistent triples on either side. Counts use a
@@ -454,9 +465,10 @@ impl MeshGenParams {
     pub fn resolution(&self) -> Result<Resolution> {
         let bad = |m: String| Err(RustMsptError::InvalidConfig(m));
         let sz = &self.sizing;
-        let auto_msg = "derived resolution (`auto`) lands with plan M-4.6; state both \
-            meshgen.sizing.background and meshgen.sizing.max_level";
-        let (background, level) = match (&sz.background, &sz.max_level) {
+        let auto_msg = "`auto` is the only word meshgen.sizing.background / max_level accept";
+        let is_auto = |word: &str| word.trim().eq_ignore_ascii_case("auto");
+        let auto_background = BackgroundForm { cells: None, size: None, size_frac: Some(AUTO_BACKGROUND_FRAC) };
+        let (background, level, background_auto, level_auto) = match (&sz.background, &sz.max_level) {
             (None, None) => {
                 if self.inputs.iter().any(|i| i.max_level.is_some()) {
                     return bad("meshgen.inputs[].max_level needs meshgen.sizing.background and \
@@ -469,11 +481,20 @@ impl MeshGenParams {
                     ladder: None,
                 });
             }
-            (Some(BackgroundSpec::Auto(_)), _) | (_, Some(LevelSpec::Auto(_))) => {
-                return bad(auto_msg.to_string())
+            (Some(b), Some(l)) => {
+                let (background, background_auto) = match b {
+                    BackgroundSpec::Given(form) => (form, false),
+                    BackgroundSpec::Auto(word) if is_auto(word) => (&auto_background, true),
+                    BackgroundSpec::Auto(word) => return bad(format!("meshgen.sizing.background: `{word}`; {auto_msg}")),
+                };
+                let (level, level_auto) = match l {
+                    LevelSpec::Level(level) => (*level, false),
+                    LevelSpec::Auto(word) if is_auto(word) => (AUTO_MAX_LEVEL, true),
+                    LevelSpec::Auto(word) => return bad(format!("meshgen.sizing.max_level: `{word}`; {auto_msg}")),
+                };
+                (background, level, background_auto, level_auto)
             }
-            (Some(BackgroundSpec::Given(b)), Some(LevelSpec::Level(l))) => (b, *l),
-            _ => return bad(format!("meshgen.sizing: only one of background / max_level is given; {auto_msg}")),
+            _ => return bad("meshgen.sizing: only one of background / max_level is given; state both (either may be `auto`)".to_string()),
         };
         if sz.fractions_given {
             return bad("meshgen.sizing: h_max_frac/h_min_frac and background/max_level are two \
@@ -520,7 +541,10 @@ impl MeshGenParams {
         for input in &self.inputs {
             match &input.max_level {
                 None => {}
-                Some(LevelSpec::Auto(_)) => return bad(auto_msg.to_string()),
+                Some(LevelSpec::Auto(word)) if is_auto(word) => {}
+                Some(LevelSpec::Auto(word)) => {
+                    return bad(format!("meshgen.inputs[{}].max_level: `{word}`; {auto_msg}", input.stl))
+                }
                 Some(LevelSpec::Level(l)) if *l > level => {
                     return bad(format!(
                         "meshgen.inputs[{}].max_level {l} exceeds meshgen.sizing.max_level {level}",
@@ -551,6 +575,8 @@ impl MeshGenParams {
                         _ => level,
                     })
                     .collect(),
+                background_auto,
+                level_auto,
             }),
         })
     }

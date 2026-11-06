@@ -226,13 +226,15 @@ impl Pipeline for MeshGenPipeline {
         if let Some(l) = &resolution.ladder {
             let est_leaves: u64 = l.counts.iter().map(|c| *c as u64).product();
             println!(
-                "[S4/RES] background given: h_bg = {:.6} ({:.6} of the diagonal), cells {:?}, each axis stretched to fit the domain by {:?}; \
-                 max_level given: L = {} -> h_min = {:.6}; octree levels {} (background) .. {} (finest); \
+                "[S4/RES] background {}: h_bg = {:.6} ({:.6} of the diagonal), cells {:?}, each axis stretched to fit the domain by {:?}; \
+                 max_level {}: L = {} -> h_min = {:.6}; octree levels {} (background) .. {} (finest); \
                  at least {} background leaves; input levels {:?}",
+                if l.background_auto { "auto" } else { "given" },
                 l.h_bg,
                 l.h_bg_frac,
                 l.counts,
                 [0, 1, 2].map(|a| ((1.0 - l.overhang[a] / (l.counts[a] as f64 * l.h_bg)) * 1e9).round() / 1e9),
+                if l.level_auto { "auto" } else { "given" },
                 l.level,
                 l.h_bg / (1u64 << l.level) as f64,
                 l.root_level,

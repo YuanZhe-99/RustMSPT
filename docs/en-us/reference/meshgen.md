@@ -234,6 +234,7 @@ the shape. `s08_cut` is the first snapshot that fits the input.
 | `hull_diag` | `src/meshgen/cut.rs:8360` | Print-only (`RUSTMSPT_HULL_DIAG`): one `[HULL-DIAG]` line per rim vertex a declined cell interned on its own face planes - cell, planes, distance to the nearest boundary node and edge, the nodes on the cell edge it lies on, and whether its facets lie in a cell face. |
 | `split_diag_reason` | `src/meshgen/cut.rs:8337` | Print-only (`RUSTMSPT_SPLIT_DIAG`): intern the §7.4 refusal joined with the facet-split fan's own refusal, so the stranded-area census ranks both. |
 | `constrained_face_triangulation` | `src/meshgen/cdt.rs:1131` | Triangulates one lattice face so every trace segment is an edge (§7.4's face half): Delaunay seeded with the face, rim points split the rim, segments recovered by flipping; a zero-area triangle (a point collinear with an edge inside the face, height under 1e-9 of its longest edge) is split with its neighbour across the long edge before returning. The result is a function of the face alone (J1). The zero-area split removed reference case 3's gated `[V9]` node. Segment recovery never flips to a triangle whose three corners lie on one edge of the face (the rim mask): a12's face whose edge lies in the cube's top plane carries 40 collinear trace points and constraint segments along it, and a convex-by-rounding flip had laid two flat triangles on that rim, leaving two hanging nodes and an unclosable cell. |
+| `opposite_edge` | `src/meshgen/cdt.rs` | The edge a flip would create (the two triangles' apexes, sorted). `constrained_face_triangulation`'s segment recovery never flips that edge straight back on the next step: flipping it restores the previous state, and the loop cycled until its guard tripped (a12 at an `auto` background: one face seeded the exclusion of 5,113 cells - on-surface 89.2 % -> 99.978 %, cover 45 % -> 99.977 %, 77 s -> 5 s). A run that ever took that flip never terminated, so no previously successful face changes (11 matrix cases identical). |
 | `NodeArena::truncate` | `src/meshgen/cdt.rs:126` | Drop every node interned after the first `len` (points, keys and key index); the Steiner pass's rollback. |
 | `NodeSide` | `src/meshgen/cut.rs:80` | Where a parent node sits relative to the patch: `Inside` / `Outside` / `OnCut`. |
 | `Escalation` | `src/meshgen/cut.rs:91` | Why a cell could not take §6's path: junction, K1 multi-crossing, inconsistent state, dry-run failure, quality. |
@@ -324,8 +325,14 @@ stretched so its `n_i` cells tile its extent exactly (plan M-6.2), so the lattic
 and `size`/`size_frac` take `n_i = ceil(E_i / h_bg)`. With both new keys absent the pipeline is unchanged to the byte, and stating
 the ladder gives the same mesh as fractions equal to its `h_max`/`h_min`. `[S4/RES]` reports the
 realised ladder. Rejects: the fractions together with the ladder; one half of the ladder alone;
-`auto` (derived resolution, plan M-4.6); two background forms at once; `max_level > 12`; more than 31 index
+a word other than `auto`; two background forms at once; `max_level > 12`; more than 31 index
 bits; the envelope rule on the realised finest edge; `inputs[].max_level` above the global level.
+
+`auto` is accepted for either half (plan LS-5, first version): `background: auto` is
+`AUTO_BACKGROUND_FRAC = 0.05` of the domain diagonal fitted to the box - the master plan's far-field
+edge, never a background derived from the finest feature - and `max_level: auto` is
+`AUTO_MAX_LEVEL = 2`; `inputs[].max_level: auto` follows the global level. `[S4/RES]` says which half
+was `auto`. On a unit cube `auto` / `auto` is a 12-cell background with two levels.
 
 `inputs[].max_level` caps how deep that input's own sizing sources may ask (curvature, feature
 and corner sources of its surface, locked curves, gap samples): input `i` is component

@@ -1371,6 +1371,12 @@ pub fn constrained_face_triangulation(
             return Err("a segment names a point the face does not have");
         }
         let mut guard = 0usize;
+        // **Never flip straight back.** The edge the last flip created may still cross the
+        // segment and be the smallest crossing edge; flipping it restores the previous state
+        // exactly and the loop cycles until the guard trips (a12 at an `auto` background: one
+        // such face seeded the exclusion of 5,113 cells and a fifth of each body's volume). A run
+        // that ever picked it never terminated, so skipping it changes no face that used to succeed.
+        let mut recent: Option<[u32; 2]> = None;
         loop {
             if has_edge(&tris, a, b) {
                 break;
@@ -1391,7 +1397,11 @@ pub fn constrained_face_triangulation(
             crossing.sort_unstable();
             let Some(flipped) = crossing
                 .iter()
-                .find_map(|edge| flip_edge(&mut tris, *edge, &work, axis, &rim_of).then_some(*edge))
+                .filter(|edge| Some(**edge) != recent)
+                .find_map(|edge| {
+                    let created = opposite_edge(&tris, *edge);
+                    flip_edge(&mut tris, *edge, &work, axis, &rim_of).then_some(created)
+                })
             else {
                 // Nothing crossing the segment can be flipped: every quad is non-convex, which for
                 // a planar straight-line graph means the segment passes through a vertex. That is a
@@ -1399,7 +1409,7 @@ pub fn constrained_face_triangulation(
                 // algorithm has to handle.
                 return Err("a segment runs through a vertex and cannot be flipped to");
             };
-            let _ = flipped;
+            recent = flipped;
             guard += 1;
             if guard > tris.len() * tris.len() + 16 {
                 return Err("the flip loop did not terminate");
@@ -1528,6 +1538,16 @@ fn crosses(e: [u32; 2], f: [u32; 2], points: &[Vec3], axis: crate::meshgen::pred
     let (d1, d2) = (side(e[0], e[1], f[0]), side(e[0], e[1], f[1]));
     let (d3, d4) = (side(f[0], f[1], e[0]), side(f[0], f[1], e[1]));
     d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+// AI-FUNC-SUMMARY: The edge a flip of `edge` would create - its two triangles' apexes, sorted - or None when it is not shared by exactly two; side effects: none.
+fn opposite_edge(tris: &[[u32; 3]], edge: [u32; 2]) -> Option<[u32; 2]> {
+    let mut apexes = tris
+        .iter()
+        .filter(|t| tri_edges(**t).iter().any(|e| sorted_edge(*e) == edge))
+        .filter_map(|t| t.iter().copied().find(|id| !edge.contains(id)));
+    let (e, f) = (apexes.next()?, apexes.next()?);
+    (apexes.next().is_none() && e != f).then(|| sorted_edge([e, f]))
 }
 
 // AI-FUNC-SUMMARY:

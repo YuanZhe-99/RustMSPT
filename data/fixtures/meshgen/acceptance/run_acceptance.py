@@ -195,7 +195,8 @@ def resolution_lines(overrides):
     The two forms are mutually exclusive in the config, so the fractions are dropped."""
     if "ladder" in overrides:
         cells, level = overrides["ladder"]
-        return f"    background: {{cells: {cells}}}\n    max_level: {level}\n"
+        background = "auto" if cells == "auto" else f"{{cells: {cells}}}"
+        return f"    background: {background}\n    max_level: {level}\n"
     return (
         f"    h_max_frac: {overrides.get('h_max_frac', 0.05)}\n"
         f"    h_min_frac: {overrides.get('h_min_frac', 0.012)}\n"
@@ -203,7 +204,8 @@ def resolution_lines(overrides):
 
 
 def ladder_cases(cases, spec):
-    """Expand `--ladder CELLS:L0,L1,...` into one case per level, named `<case>_bg<CELLS>L<L>`.
+    """Expand `--ladder CELLS:L0,L1,...` into one case per level, named `<case>_bg<CELLS>L<L>`;
+    either part may be `auto` (plan LS-5).
     CELLS counts cells along the longest axis; each level keeps that background and changes only
     the depth below it, so the sweep never moves refinement into a denser background."""
     cells, levels = spec.split(":")
@@ -211,7 +213,7 @@ def ladder_cases(cases, spec):
     for case, stls, overrides in cases:
         for level in levels.split(","):
             o = {k: v for k, v in overrides.items() if k not in ("h_max_frac", "h_min_frac")}
-            o["ladder"] = (int(cells), int(level))
+            o["ladder"] = (cells if cells == "auto" else int(cells), level if level == "auto" else int(level))
             out.append((f"{case}_bg{cells}L{level}", stls, o))
     return out
 

@@ -296,10 +296,10 @@ fn the_ladder_rejects_what_it_cannot_honour() {
     // both forms of one resolution
     let e = ladder("    h_max_frac: 0.05\n    background: {cells: 20}\n    max_level: 1", 1.0).unwrap_err();
     assert!(e.contains("give one"), "{e}");
-    // one half only, and `auto`, before M-4.6
-    assert!(ladder("    background: {cells: 20}", 1.0).unwrap_err().contains("M-4.6"));
-    assert!(ladder("    background: auto\n    max_level: 2", 1.0).unwrap_err().contains("M-4.6"));
-    assert!(ladder("    background: {cells: 20}\n    max_level: auto", 1.0).unwrap_err().contains("M-4.6"));
+    // one half only, and a word that is not `auto`
+    assert!(ladder("    background: {cells: 20}", 1.0).unwrap_err().contains("only one"));
+    assert!(ladder("    background: automatic\n    max_level: 2", 1.0).unwrap_err().contains("only word"));
+    assert!(ladder("    background: {cells: 20}\n    max_level: deep", 1.0).unwrap_err().contains("only word"));
     // the level cap
     assert!(ladder("    background: {cells: 20}\n    max_level: 13", 1.0).unwrap_err().contains("cap"));
     // two background forms at once
@@ -308,6 +308,30 @@ fn the_ladder_rejects_what_it_cannot_honour() {
     let text = "meshgen:\n  inputs:\n    - stl: data/input/particles.stl\n  domain: { min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 1.0] }\n  output: { vtu: data/output/mesh.vtu }\n  sizing:\n    background: {cells: 20}\n    max_level: 12\n";
     let conf: MeshGenConfig = serde_yaml::from_str(text).unwrap();
     assert!(conf.meshgen.validate().unwrap_err().to_string().contains("eps_frac"));
+}
+
+#[test]
+fn auto_is_the_far_field_background_and_two_levels() {
+    // Plan LS-5, first version: `background: auto` is 0.05 of the diagonal fitted to the box,
+    // `max_level: auto` is 2; either may be stated with the other given.
+    let both = ladder("    background: auto\n    max_level: auto", 1.0).unwrap();
+    let l = both.ladder.unwrap();
+    assert!(l.background_auto && l.level_auto);
+    assert_eq!(l.level, 2);
+    let diag = 3.0f64.sqrt();
+    assert_eq!(l.counts, [12, 12, 12], "ceil(1 / (0.05 * sqrt 3)) = 12");
+    assert!((l.h_bg - 0.05 * diag).abs() < 1e-15);
+    assert!((both.h_min_frac * 4.0 - both.h_max_frac).abs() < 1e-15);
+    let mixed = ladder("    background: {cells: 8}\n    max_level: auto", 1.0).unwrap().ladder.unwrap();
+    assert!(!mixed.background_auto && mixed.level_auto && mixed.level == 2);
+    assert_eq!(mixed.counts, [8, 8, 8]);
+    let other = ladder("    background: auto\n    max_level: 0", 1.0).unwrap().ladder.unwrap();
+    assert!(other.background_auto && !other.level_auto && other.level == 0);
+    // an input's `auto` level follows the global one
+    let text = "meshgen:\n  inputs:\n    - stl: data/input/particles.stl\n      max_level: auto\n  domain: { min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 1.0] }\n  output: { vtu: data/output/mesh.vtu }\n  sizing:\n    background: auto\n    max_level: 1\n";
+    let conf: MeshGenConfig = serde_yaml::from_str(text).unwrap();
+    conf.meshgen.validate().unwrap();
+    assert_eq!(conf.meshgen.resolution().unwrap().ladder.unwrap().input_levels, vec![1]);
 }
 
 #[test]
