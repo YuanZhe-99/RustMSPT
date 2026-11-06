@@ -77,6 +77,15 @@ meshgen:
   acceleration:
     mode: auto
   snapshots: key            # none | key | all   (s02, s05, s08, s11)
+  # fidelity:                 # which surface is meshed (contracts §5.1); omit for `exact`
+  #   mode: exact             # exact | approximate (S9 may slide nodes on smooth patches)
+  #   tolerance_frac: 2.5e-3  # x box diagonal: the two-sided bound of the approximate profiles
+  #   strategy: feature_envelope   # EXPERIMENTAL (plan LS-2/LS-3): simplify smooth patches
+  #                           # after S2 within the bound (creases, intersection curves and
+  #                           # contacts fixed), mesh that surface, and write it beside the
+  #                           # mesh as <stem>_effective.stl / <stem>_reference.stl for
+  #                           # mesh-verify's effective_surface / reference_surface
+  #   volume_error_rel: 0.01  # per-body signed-volume budget of the simplification
   output:
     # The DELIVERED mesh: a tets-only unstructured grid carrying region identity as a
     # cell array. Opened directly, its only feature edges are the domain box.

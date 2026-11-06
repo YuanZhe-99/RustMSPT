@@ -362,3 +362,49 @@ Unlike `s06`, this one is round where the input is round. Verify it with
 `mesh-verify`: `[V3]` should report zero hanging nodes, zero non-manifold edges and
 zero boundary leaks. `[V4]` **will** warn - cutting produces slivers by construction,
 and those elements are the input budget for S9's quality stage, not a defect.
+
+## The feature-envelope profile (experimental, plans LS-1..LS-3)
+
+Smooth patches of the input are simplified after S2 within a two-sided bound before
+anything is meshed; creases sharper than `sizing.feature_angle_deg`, intersection curves,
+rims, contacts and box clips are fixed. Every collapse is certified against the
+reference both ways. The profile is accepted but marked experimental: the verifier
+still holds the result to the bound, never to "looks fine".
+
+```yaml
+meshgen:
+  # ...inputs, domain, sizing as above...
+  fidelity: { mode: exact, tolerance_frac: 2.5e-3, strategy: feature_envelope }
+  output: { vtu: out/a1.vtu }
+```
+
+On `data/fixtures/meshgen/acceptance/a1_sphere.stl` (unit domain) the run prints
+
+```text
+[EFF-DIAG] delta 2.5e-3 of the diagonal: 1280 -> 752 faces (1 labels, 0 locked vertices) ...
+[LS-2] fidelity.strategy feature_envelope (experimental): S3-S9 mesh the effective surface (752 faces instead of 1280)
+[LS-2] reference surface frozen: out/a1_reference.stl (sha256 ...)
+[LS-2] effective surface frozen: out/a1_effective.stl (sha256 ...)
+[mesh] delivered: out/a1.vtu (34336 tets) and out/a1_contract.vtu
+```
+
+against 36,830 tets for the exact profile. Verify the contract document with both frozen
+surfaces:
+
+```yaml
+mesh_verify:
+  input: out/a1_contract.vtu
+  delivered: true
+  surfaces: [data/fixtures/meshgen/acceptance/a1_sphere.stl]
+  effective_surface: out/a1_effective.stl
+  reference_surface: out/a1_reference.stl
+```
+
+`[V13]` reports the exact containment rows as INFO and gates on `envelope_faces_*` /
+`envelope_inputs_*` (boundary within the bound of the input and back), `effective_faces_*`
+(boundary on the effective surface) and `reference_*` (effective within the bound of the
+reference, recomputed from the files). On a1 every one is certified and `[V13]` passes;
+`[V5]` holds interface distance to the same bound and counts cells within it as
+`side_ambiguous_within_envelope`. The acceptance runner takes the same profile with
+`--envelope 2.5e-3`. Known open: p1 under this profile leaves one hanging node S8's repair
+refuses, and a9/a12 carry more `[V6]` steps than the exact profile (plan LS-3 notes).

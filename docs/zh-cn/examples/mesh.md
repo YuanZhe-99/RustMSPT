@@ -255,3 +255,43 @@ mesh_render:
 ```
 
 与 `s06` 不同，这一个在输入是圆的地方就是圆的。用 `mesh-verify` 验证：`[V3]` 应报告悬挂节点、非流形边与边界泄漏均为零。`[V4]` **会**告警——切割在构造上就会产生薄片，那些单元是 S9 质量阶段的输入预算，而非缺陷。
+
+## 特征包络档（试验性，计划 LS-1..LS-3）
+
+在剖分之前，先于 S2 之后把输入中的光滑面片按双向误差界简化；比 `sizing.feature_angle_deg`
+更锐的折边、交线、开口边、接触与域盒截线全部固定。每次收缩都对参考面双向认证。该档已接受但标为
+试验性：验证器始终按误差界判定结果，而不是“看着还行”。
+
+```yaml
+meshgen:
+  # ...inputs、domain、sizing 同上...
+  fidelity: { mode: exact, tolerance_frac: 2.5e-3, strategy: feature_envelope }
+  output: { vtu: out/a1.vtu }
+```
+
+对 `data/fixtures/meshgen/acceptance/a1_sphere.stl`（单位域）运行，输出
+
+```text
+[EFF-DIAG] delta 2.5e-3 of the diagonal: 1280 -> 752 faces (1 labels, 0 locked vertices) ...
+[LS-2] fidelity.strategy feature_envelope (experimental): S3-S9 mesh the effective surface (752 faces instead of 1280)
+[LS-2] reference surface frozen: out/a1_reference.stl (sha256 ...)
+[LS-2] effective surface frozen: out/a1_effective.stl (sha256 ...)
+[mesh] delivered: out/a1.vtu (34336 tets) and out/a1_contract.vtu
+```
+
+精确档为 36,830 个四面体。用两份冻结曲面验证契约文档：
+
+```yaml
+mesh_verify:
+  input: out/a1_contract.vtu
+  delivered: true
+  surfaces: [data/fixtures/meshgen/acceptance/a1_sphere.stl]
+  effective_surface: out/a1_effective.stl
+  reference_surface: out/a1_reference.stl
+```
+
+`[V13]` 把精确包含条目作为 INFO 报告，门槛为 `envelope_faces_*` / `envelope_inputs_*`（边界与输入在误差界内双向贴合）、
+`effective_faces_*`（边界在有效面上）与 `reference_*`（有效面在参考面的误差界内，从文件重新计算）。a1 上全部通过认证，
+`[V13]` PASS；`[V5]` 以同一界限判定界面距离，界内单元计入 `side_ambiguous_within_envelope`。验收脚本用
+`--envelope 2.5e-3` 运行同一档。已知未解决：p1 在该档下留有 1 个 S8 修补拒绝的悬挂节点，a9/a12 的 `[V6]` 跳变多于精确档
+（见计划 LS-3 记录）。

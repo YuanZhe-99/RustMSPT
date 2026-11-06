@@ -15,6 +15,12 @@ mesh_verify:
   # the priority MUST mirror the meshgen.inputs priority the mesh was built with — [V5]'s
   # expected volume is the priority-resolved one, so a mismatch makes it mask a body the
   # mesher never overrode. Defaults to 0, the same default meshgen.inputs uses.
+  # A mesh built with fidelity.strategy: feature_envelope names the surfaces it was meshed
+  # on by hash; [V13] then needs both, fails if either is missing or differs, and gates on
+  # the two-sided certificate within the profile's bound (contracts §5.1).
+  # effective_surface: data/output/mesh_effective.stl
+  # reference_surface: data/output/mesh_reference.stl
+
   # surfaces:
   #   - data/input/particles.stl
   #   - { stl: data/input/coating.stl, priority: 1 }
