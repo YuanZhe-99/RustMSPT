@@ -1008,6 +1008,15 @@ fn repair_round(
                                         continue;
                                     }
                                     let q = mesh.nodes[*id as usize];
+                                    if q.x < bl.x
+                                        || q.y < bl.y
+                                        || q.z < bl.z
+                                        || q.x > br.x
+                                        || q.y > br.y
+                                        || q.z > br.z
+                                    {
+                                        continue;
+                                    }
                                     if crate::meshgen::verify::point_triangle_dist2(q, p[0], p[1], p[2])
                                         > tol * tol
                                     {
@@ -1130,6 +1139,10 @@ fn repair_round(
                      split cannot separate two spellings",
                     hanging.len()
                 ));
+                return true;
+            }
+            // Nothing hangs: the round below would build its sets and touch nothing.
+            if hanging.is_empty() {
                 return true;
             }
 

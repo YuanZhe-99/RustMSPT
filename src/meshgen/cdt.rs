@@ -1647,14 +1647,45 @@ fn remove_edge(
     points: &[Vec3],
     edge: [u32; 2],
 ) -> Result<Vec<[u32; 4]>, &'static str> {
-    let (c, d) = (edge[0], edge[1]);
-    let mut fan: Vec<usize> = Vec::new();
-    let mut link: BTreeMap<u32, smallvec::SmallVec<[u32; 2]>> = BTreeMap::new();
+    let fan: Vec<usize> = tets
+        .iter()
+        .enumerate()
+        .filter(|(_, tet)| tet.contains(&edge[0]) && tet.contains(&edge[1]))
+        .map(|(at, _)| at)
+        .collect();
+    let added = remove_edge_local(tets, &fan, points, edge)?;
+    Ok(replace_tets(tets, &fan, added))
+}
+
+// AI-FUNC-SUMMARY: The tets `tets` keeps when the ascending indices `removed` are replaced by `added`, in `remove_edge`/`flip_two_three`'s own order; returns the new list; side effects: none.
+fn replace_tets(tets: &[[u32; 4]], removed: &[usize], added: Vec<[u32; 4]>) -> Vec<[u32; 4]> {
+    let mut out: Vec<[u32; 4]> = Vec::with_capacity(tets.len() + added.len());
     for (at, tet) in tets.iter().enumerate() {
-        if !tet.contains(&c) || !tet.contains(&d) {
-            continue;
+        if !removed.contains(&at) {
+            out.push(*tet);
         }
-        fan.push(at);
+    }
+    out.extend(added);
+    out
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: `remove_edge` without the scan and the copy: the tets that replace the edge's fan.
+// Inputs: the tets, the fan (every tet carrying the edge, ascending index), the points, the edge.
+// Returns: the replacement tets in `remove_edge`'s order, or its refusal.
+// Side effects: None.
+// Notes: A search that tries many removals and keeps one (`improve_dihedral`) finds the fan from an
+//   index and copies the whole cell only for the move it keeps (plan LS-7).
+fn remove_edge_local(
+    tets: &[[u32; 4]],
+    fan: &[usize],
+    points: &[Vec3],
+    edge: [u32; 2],
+) -> Result<Vec<[u32; 4]>, &'static str> {
+    let (c, d) = (edge[0], edge[1]);
+    let mut link: BTreeMap<u32, smallvec::SmallVec<[u32; 2]>> = BTreeMap::new();
+    for at in fan.iter().copied() {
+        let tet = &tets[at];
         let rest: Vec<u32> = tet.iter().copied().filter(|x| *x != c && *x != d).collect();
         if rest.len() != 2 {
             return Err("a tet on the edge has the wrong shape");
@@ -1830,12 +1861,6 @@ fn remove_edge(
     };
     let removed: Vec<[u32; 4]> = fan.iter().map(|at| tets[*at]).collect();
     let mut added: Vec<[u32; 4]> = Vec::with_capacity(triangles.len() * 2);
-    let mut out: Vec<[u32; 4]> = Vec::with_capacity(tets.len() + triangles.len());
-    for (at, tet) in tets.iter().enumerate() {
-        if !fan.contains(&at) {
-            out.push(*tet);
-        }
-    }
     for (i, k, j) in triangles {
         let t = [path[i], path[k], path[j]];
         for apex in [c, d] {
@@ -1867,8 +1892,7 @@ fn remove_edge(
     if (before - after).abs() > before.max(after) * 1.0e-9 {
         return Err("the replacement does not preserve the volume");
     }
-    out.extend(added);
-    Ok(out)
+    Ok(added)
 }
 
 // AI-FUNC-SUMMARY:
@@ -1883,12 +1907,23 @@ fn remove_edge(
 //   must each be non-degenerate and must together occupy exactly what the two replaced, which is
 //   checked rather than argued.
 fn flip_two_three(tets: &[[u32; 4]], points: &[Vec3], face: [u32; 3]) -> Option<Vec<[u32; 4]>> {
-    let mut carriers: Vec<usize> = Vec::new();
-    for (at, tet) in tets.iter().enumerate() {
-        if face.iter().all(|id| tet.contains(id)) {
-            carriers.push(at);
-        }
-    }
+    let carriers: Vec<usize> = tets
+        .iter()
+        .enumerate()
+        .filter(|(_, tet)| face.iter().all(|id| tet.contains(id)))
+        .map(|(at, _)| at)
+        .collect();
+    let added = flip_two_three_local(tets, &carriers, points, face)?;
+    Some(replace_tets(tets, &carriers, added))
+}
+
+// AI-FUNC-SUMMARY: `flip_two_three` without the scan and the copy: the three tets replacing the face's two carriers (ascending indices); returns them in its order, or None where it refuses; side effects: none.
+fn flip_two_three_local(
+    tets: &[[u32; 4]],
+    carriers: &[usize],
+    points: &[Vec3],
+    face: [u32; 3],
+) -> Option<Vec<[u32; 4]>> {
     if carriers.len() != 2 {
         return None;
     }
@@ -1950,14 +1985,7 @@ fn flip_two_three(tets: &[[u32; 4]], points: &[Vec3], face: [u32; 3]) -> Option<
     if (before - after).abs() > before.max(after) * 1.0e-9 {
         return None;
     }
-    let mut out: Vec<[u32; 4]> = Vec::with_capacity(tets.len() + 1);
-    for (at, tet) in tets.iter().enumerate() {
-        if !carriers.contains(&at) {
-            out.push(*tet);
-        }
-    }
-    out.extend(added);
-    Some(out)
+    Some(added)
 }
 
 // AI-FUNC-SUMMARY:
@@ -4430,12 +4458,22 @@ fn improve_dihedral(
         }
     }
     for _round in 0..rounds {
-        let mut carried: BTreeMap<[u32; 3], usize> = BTreeMap::new();
+        // Each face with the number of tets carrying it, in key order (a sorted run-length count:
+        // the same pairs, in the same order, a map would give).
+        let mut all_faces: Vec<[u32; 3]> = Vec::with_capacity(tets.len() * 4);
         for tet in &tets {
             for face in tet_faces(*tet) {
                 let mut key = face;
                 key.sort_unstable();
-                *carried.entry(key).or_insert(0) += 1;
+                all_faces.push(key);
+            }
+        }
+        all_faces.sort_unstable();
+        let mut carried: Vec<([u32; 3], usize)> = Vec::with_capacity(all_faces.len());
+        for face in all_faces {
+            match carried.last_mut() {
+                Some((last, count)) if *last == face => *count += 1,
+                _ => carried.push((face, 1)),
             }
         }
         let mut hull_edges: std::collections::BTreeSet<[u32; 2]> =
@@ -4449,20 +4487,71 @@ fn improve_dihedral(
             }
         }
         let mut moved = false;
+        // Plan LS-7: every candidate is evaluated from an index - the tets at each node, ascending,
+        // and each tet's least dihedral - and only the move kept copies the cell. The tets a
+        // candidate is scored over are exactly the ones the whole-list scan picked, and a minimum
+        // does not depend on the order it is taken in, so the search is the same search.
+        let mut node_start = vec![0usize; points.len() + 1];
+        for tet in &tets {
+            for node in tet {
+                node_start[*node as usize + 1] += 1;
+            }
+        }
+        for at in 1..node_start.len() {
+            node_start[at] += node_start[at - 1];
+        }
+        let mut node_fill = node_start.clone();
+        let mut node_tets = vec![0usize; tets.len() * 4];
+        for (at, tet) in tets.iter().enumerate() {
+            for node in tet {
+                node_tets[node_fill[*node as usize]] = at;
+                node_fill[*node as usize] += 1;
+            }
+        }
+        let dihedral: Vec<f64> = tets
+            .iter()
+            .map(|t| {
+                min_dihedral_deg([
+                    points[t[0] as usize],
+                    points[t[1] as usize],
+                    points[t[2] as usize],
+                    points[t[3] as usize],
+                ])
+            })
+            .collect();
+        let tets_at = |node: u32| &node_tets[node_start[node as usize]..node_start[node as usize + 1]];
+        let worst_of = |set: &[[u32; 4]], pick: &dyn Fn(&[u32; 4]) -> bool| worst_dihedral(set, points, pick);
         // 2-3 first: it is the move that puts an edge IN, and a sliver is usually short of one.
         for (face, count) in &carried {
             if *count != 2 || on_facet(face) {
                 continue;
             }
-            let before = worst_dihedral(&tets, points, &|t| face.iter().all(|n| t.contains(n)));
-            let Some(next) = flip_two_three(&tets, points, *face) else { continue };
-            let touched: std::collections::BTreeSet<u32> = face.iter().copied().collect();
-            let after = worst_dihedral(&next, points, &|t| {
-                touched.iter().filter(|n| t.contains(n)).count() >= 2
-                    && t.iter().any(|n| !touched.contains(n))
-            });
+            let carriers: smallvec::SmallVec<[usize; 2]> = tets_at(face[0])
+                .iter()
+                .copied()
+                .filter(|at| face.iter().all(|n| tets[*at].contains(n)))
+                .collect();
+            let before = carriers.iter().map(|at| dihedral[*at]).fold(180.0f64, f64::min);
+            let pick = |t: &[u32; 4]| {
+                face.iter().filter(|n| t.contains(n)).count() >= 2
+                    && t.iter().any(|n| !face.contains(n))
+            };
+            // A tet at two of the face's nodes is met twice here; a minimum does not mind.
+            let kept = face
+                .iter()
+                .flat_map(|n| tets_at(*n).iter())
+                .filter(|at| !carriers.contains(at) && pick(&tets[**at]))
+                .map(|at| dihedral[*at])
+                .fold(180.0f64, f64::min);
+            // The score is a minimum that includes `kept`, so it cannot beat `before` when `kept`
+            // does not: the flip is not built.
+            if kept <= before {
+                continue;
+            }
+            let Some(added) = flip_two_three_local(&tets, &carriers, points, *face) else { continue };
+            let after = kept.min(worst_of(&added, &pick));
             if after > before {
-                tets = next;
+                tets = replace_tets(&tets, &carriers, added);
                 moved = true;
                 break;
             }
@@ -4472,26 +4561,39 @@ fn improve_dihedral(
         }
         // Then edge removal, which takes an edge OUT. Only interior edges neither the hull nor a
         // facet owns, so the cell's outer surface and its interface both stay exactly as recovered.
-        let mut edges: std::collections::BTreeSet<[u32; 2]> = std::collections::BTreeSet::new();
+        let mut edges: Vec<[u32; 2]> = Vec::with_capacity(tets.len() * 6);
         for tet in &tets {
             for pair in [[0usize, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]] {
-                edges.insert(key_of(tet[pair[0]], tet[pair[1]]));
+                edges.push(key_of(tet[pair[0]], tet[pair[1]]));
             }
         }
+        edges.sort_unstable();
+        edges.dedup();
         for edge in &edges {
             if hull_edges.contains(edge) || protected_edges.contains(edge) {
                 continue;
             }
-            let before = worst_dihedral(&tets, points, &|t| {
-                t.contains(&edge[0]) && t.contains(&edge[1])
-            });
-            let Ok(next) = remove_edge(&tets, points, *edge) else { continue };
+            let fan: Vec<usize> = tets_at(edge[0])
+                .iter()
+                .copied()
+                .filter(|at| tets[*at].contains(&edge[1]))
+                .collect();
+            let before = fan.iter().map(|at| dihedral[*at]).fold(180.0f64, f64::min);
             let ends: [u32; 2] = *edge;
-            let after = worst_dihedral(&next, points, &|t| {
-                t.contains(&ends[0]) || t.contains(&ends[1])
-            });
+            let pick = |t: &[u32; 4]| t.contains(&ends[0]) || t.contains(&ends[1]);
+            let kept = tets_at(ends[0])
+                .iter()
+                .chain(tets_at(ends[1]).iter())
+                .filter(|at| !fan.contains(at))
+                .map(|at| dihedral[*at])
+                .fold(180.0f64, f64::min);
+            if kept <= before {
+                continue;
+            }
+            let Ok(added) = remove_edge_local(&tets, &fan, points, *edge) else { continue };
+            let after = kept.min(worst_of(&added, &pick));
             if after > before {
-                tets = next;
+                tets = replace_tets(&tets, &fan, added);
                 moved = true;
                 break;
             }
@@ -4527,11 +4629,33 @@ fn facet_crossing_edges(
     let fan: Vec<[u32; 3]> = (1..facet.len() - 1)
         .map(|at| [facet[0], facet[at], facet[at + 1]])
         .collect();
+    // A proper crossing point lies on the segment and in the facet, so it is in both boxes; min and
+    // max are exact, so an edge whose box misses the facet's cannot cross it (plan LS-7).
+    let (lo, hi) = facet.iter().fold(
+        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+        |(lo, hi), id| {
+            let p = points[*id as usize];
+            (
+                [lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)],
+                [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)],
+            )
+        },
+    );
     for tet in tets {
         for pair in [[0usize, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]] {
             let (x, y) = (tet[pair[0]], tet[pair[1]]);
             let key = if x <= y { [x, y] } else { [y, x] };
             if out.contains(&key) {
+                continue;
+            }
+            let (a, b) = (points[x as usize], points[y as usize]);
+            if a.x.max(b.x) < lo[0]
+                || a.y.max(b.y) < lo[1]
+                || a.z.max(b.z) < lo[2]
+                || a.x.min(b.x) > hi[0]
+                || a.y.min(b.y) > hi[1]
+                || a.z.min(b.z) > hi[2]
+            {
                 continue;
             }
             for tri in &fan {
@@ -4580,20 +4704,63 @@ fn recover_facet_interior(
     protected: &std::collections::BTreeSet<[u32; 2]>,
 ) -> Option<Vec<[u32; 4]>> {
     let mut tets = tets.to_vec();
-    let mut crossings = facet_crossing_edges(&tets, points, facet).len();
+    // Plan LS-7: the crossing set is kept, not recomputed. Removing an edge takes away that edge
+    // alone - every other edge of its fan is an edge of the replacement - and adds only the
+    // replacement's own edges, and whether an edge crosses the facet depends on its two ends and
+    // nothing else (the exact test is symmetric in them). So the set after a removal is the set
+    // before it, less the edge, plus whichever new edges cross: what `facet_crossing_edges` would
+    // return for the new tets, without scanning them.
+    let fan_tris: Vec<[u32; 3]> = if facet.len() < 3 {
+        Vec::new()
+    } else {
+        (1..facet.len() - 1).map(|at| [facet[0], facet[at], facet[at + 1]]).collect()
+    };
+    let crosses = |key: [u32; 2]| {
+        fan_tris.iter().any(|tri| {
+            !tri.contains(&key[0])
+                && !tri.contains(&key[1])
+                && segment_crosses_triangle(
+                    points[key[0] as usize],
+                    points[key[1] as usize],
+                    points[tri[0] as usize],
+                    points[tri[1] as usize],
+                    points[tri[2] as usize],
+                )
+        })
+    };
+    let mut crossing = facet_crossing_edges(&tets, points, facet);
+    let mut crossings = crossing.len();
     for _round in 0..crossings.max(1) * 8 {
         if crossings == 0 {
             return Some(tets);
         }
         let mut moved = false;
-        for edge in facet_crossing_edges(&tets, points, facet) {
+        for edge in crossing.clone() {
             if protected.contains(&edge) {
                 continue;
             }
-            let Ok(next) = remove_edge(&tets, points, edge) else { continue };
-            let after = facet_crossing_edges(&next, points, facet).len();
+            let fan: Vec<usize> = tets
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.contains(&edge[0]) && t.contains(&edge[1]))
+                .map(|(at, _)| at)
+                .collect();
+            let Ok(added) = remove_edge_local(&tets, &fan, points, edge) else { continue };
+            let mut next_crossing = crossing.clone();
+            next_crossing.remove(&edge);
+            for tet in &added {
+                for pair in [[0usize, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]] {
+                    let (x, y) = (tet[pair[0]], tet[pair[1]]);
+                    let key = if x <= y { [x, y] } else { [y, x] };
+                    if !next_crossing.contains(&key) && crosses(key) {
+                        next_crossing.insert(key);
+                    }
+                }
+            }
+            let after = next_crossing.len();
             if after < crossings {
-                tets = next;
+                tets = replace_tets(&tets, &fan, added);
+                crossing = next_crossing;
                 crossings = after;
                 moved = true;
                 break;
