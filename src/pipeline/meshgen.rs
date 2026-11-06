@@ -887,7 +887,7 @@ impl Pipeline for MeshGenPipeline {
         // halves the big cases (a9 3.09 M -> 1.81 M tets, p1 3.10 M -> 1.56 M, a8 1.24 M -> 0.62 M),
         // turns a7a's `[V13]` FAIL into PASS and moves no check status on the 27-case matrix. The
         // gap field itself is unchanged: S3's regions still decide the thin regimes S8b meshes.
-        let mut sources = geometry_sources;
+        let sources = geometry_sources;
         let n_lfs = 0usize;
 
         // --- S4 field -> S5 lattice -> S6 classify -> S7 snap, under invariant K1's
