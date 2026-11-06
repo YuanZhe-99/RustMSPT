@@ -961,3 +961,29 @@ fn v10_traces_a_split_export_through_its_node_map() {
     let tampered = inp.replacen(&format!("**SPLIT {}, {}", copy + 1, welded + 1), &format!("**SPLIT {}, {}", copy + 1, wrong + 1), 1);
     assert_eq!(status(&tampered), CheckStatus::Fail);
 }
+
+// AI-FUNC-SUMMARY: Plan GK-3's fast-mode contract: [V11] with no mode given reads the second document's DeterminismMode - fast (1) compares topology, strict (0) every bit; returns nothing; side effects: none.
+#[test]
+fn v11_picks_its_comparison_from_the_run_s_determinism_mode() {
+    use rustmspt::meshgen::verify::compare_report;
+    let a = load_vtu(&fixture("good_cube")).unwrap();
+    let stamped = |mode: u8, doc: &VtuDoc| {
+        let mut d = doc.clone();
+        d.field_data.retain(|f| f.name != "DeterminismMode");
+        d.field_data.push(rustmspt::io::vtu::DataArray::scalar("DeterminismMode", ArrayData::U8(vec![mode])));
+        d
+    };
+    let mut nudged = a.clone();
+    nudged.points[0].x = f64::from_bits(nudged.points[0].x.to_bits() + 1);
+    let status = |r: &rustmspt::meshgen::verify::VerifyReport| r.sections[0].status;
+    // A fast run may differ in the last bits of a coordinate and nothing else.
+    // Both runs carry the mode they ran in; it is the same mode on both sides.
+    let fast = compare_report(&stamped(1, &a), &stamped(1, &nudged), None, 64);
+    assert_eq!(status(&fast), CheckStatus::Pass, "{:?}", fast.sections[0].items);
+    // A strict run may not.
+    assert_eq!(status(&compare_report(&stamped(0, &a), &stamped(0, &nudged), None, 64)), CheckStatus::Fail);
+    // And not even a fast run may change which nodes a cell uses.
+    let mut rewired = a.clone();
+    rewired.connectivity.swap(0, 1);
+    assert_eq!(status(&compare_report(&stamped(1, &a), &stamped(1, &rewired), None, 64)), CheckStatus::Fail);
+}
