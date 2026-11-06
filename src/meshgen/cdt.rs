@@ -941,6 +941,261 @@ pub fn delaunay_tets(points: &[Vec3], keys: &[NodeKey]) -> Option<Vec<[u32; 4]>>
             _ => Some([t[1], t[0], t[2], t[3]]),
         }
     };
+    // Plan LS-7: the tets carry their face neighbours (`nbr[t][i]` is across the face opposite
+    // vertex `i`), so a point is located by walking and its cavity flooded through neighbours, not
+    // by scanning the whole list. The cavity is the same SET either way: with exact predicates the
+    // tets whose circumsphere strictly contains the point form one face-connected region holding
+    // every tet that contains the point, so any seed in it floods to all of it - and the result is
+    // canonicalised and sorted below, so the list order inside never reaches the output.
+    const NONE: u32 = u32::MAX;
+    let mut tets: Vec<[u32; 4]> = vec![oriented([base, base + 1, base + 2, base + 3], &work)?];
+    let mut nbr: Vec<[u32; 4]> = vec![[NONE; 4]];
+    let mut alive: Vec<bool> = vec![true];
+    let mut last: u32 = 0;
+
+    // Ascending key order, so the sequence is a function of the geometry (§7.4).
+    let mut order: Vec<u32> = (0..points.len() as u32).collect();
+    order.sort_by_key(|id| keys[*id as usize]);
+    order.dedup_by_key(|id| keys[*id as usize]);
+
+    let conflict = |t: [u32; 4], work: &[Vec3], point: Vec3| {
+        crate::meshgen::predicates::insphere(
+            work[t[0] as usize],
+            work[t[1] as usize],
+            work[t[2] as usize],
+            work[t[3] as usize],
+            point,
+        ) > 0
+    };
+    let mut cavity: Vec<u32> = Vec::new();
+    let mut in_cavity: Vec<bool> = Vec::new();
+    for id in order {
+        let point = work[id as usize];
+        // Walk towards the point: leave through a face the point lies strictly beyond. In a
+        // Delaunay triangulation this visibility walk terminates; a step budget guards it anyway.
+        let mut at = last;
+        let mut steps = 0usize;
+        let located = loop {
+            steps += 1;
+            if steps > 4 * tets.len() + 16 {
+                break None;
+            }
+            let t = tets[at as usize];
+            let mut moved = false;
+            for slot in 0..4 {
+                let mut probe = t;
+                probe[slot] = id;
+                let side = crate::meshgen::predicates::orient3d_filtered(
+                    work[probe[0] as usize],
+                    work[probe[1] as usize],
+                    work[probe[2] as usize],
+                    work[probe[3] as usize],
+                )
+                .0;
+                if side < 0 {
+                    let next = nbr[at as usize][slot];
+                    if next == NONE {
+                        break;
+                    }
+                    at = next;
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved {
+                break Some(at);
+            }
+        };
+        // The containing tet is in conflict unless the point is one of its vertices, and then no
+        // tet is. Anything the walk could not settle falls back to the scan the list once used.
+        let seed = match located {
+            Some(at) if conflict(tets[at as usize], &work, point) => Some(at),
+            _ => (0..tets.len() as u32).find(|at| alive[*at as usize] && conflict(tets[*at as usize], &work, point)),
+        };
+        let Some(seed) = seed else {
+            // Outside every circumsphere: the point is already a vertex of the triangulation or
+            // coincides with one, and there is nothing to insert.
+            continue;
+        };
+        cavity.clear();
+        in_cavity.resize(tets.len(), false);
+        in_cavity[seed as usize] = true;
+        cavity.push(seed);
+        let mut head = 0usize;
+        while head < cavity.len() {
+            let at = cavity[head];
+            head += 1;
+            for slot in 0..4 {
+                let other = nbr[at as usize][slot];
+                if other == NONE || in_cavity[other as usize] {
+                    continue;
+                }
+                if conflict(tets[other as usize], &work, point) {
+                    in_cavity[other as usize] = true;
+                    cavity.push(other);
+                }
+            }
+        }
+        // The cavity's boundary: each cavity face whose neighbour is outside it. A new tet closes
+        // each onto the point; its face opposite the point keeps the outside neighbour.
+        let mut created: Vec<(u32, [u32; 3])> = Vec::new();
+        for at in cavity.iter().copied() {
+            let t = tets[at as usize];
+            for slot in 0..4 {
+                let other = nbr[at as usize][slot];
+                if other != NONE && in_cavity[other as usize] {
+                    continue;
+                }
+                let face = tet_faces(t)[slot];
+                let Some(tet) = oriented([face[0], face[1], face[2], id], &work) else {
+                    // The point is coplanar with a boundary face: a flat tet, which must never
+                    // enter the triangulation. Nothing else can be salvaged from this insertion.
+                    return None;
+                };
+                let index = tets.len() as u32;
+                tets.push(tet);
+                alive.push(true);
+                in_cavity.push(false);
+                let mut links = [NONE; 4];
+                let point_slot = tet.iter().position(|v| *v == id).unwrap_or(3);
+                links[point_slot] = other;
+                nbr.push(links);
+                if other != NONE {
+                    for back in 0..4 {
+                        if nbr[other as usize][back] == at {
+                            nbr[other as usize][back] = index;
+                        }
+                    }
+                }
+                let mut key = face;
+                key.sort_unstable();
+                created.push((index, key));
+            }
+        }
+        // New tets meet each other across faces through the point: pair them by the edge of the
+        // boundary face such a face contains.
+        let mut by_edge: std::collections::HashMap<[u32; 2], (u32, usize)> = std::collections::HashMap::new();
+        for (index, _) in &created {
+            let tet = tets[*index as usize];
+            for slot in 0..4 {
+                if tet[slot] == id {
+                    continue;
+                }
+                let mut edge: smallvec::SmallVec<[u32; 2]> =
+                    tet.iter().copied().filter(|v| *v != id && *v != tet[slot]).collect();
+                edge.sort_unstable();
+                let key = [edge[0], edge[1]];
+                match by_edge.remove(&key) {
+                    Some((other, other_slot)) => {
+                        nbr[*index as usize][slot] = other;
+                        nbr[other as usize][other_slot] = *index;
+                    }
+                    None => {
+                        by_edge.insert(key, (*index, slot));
+                    }
+                }
+            }
+        }
+        if !by_edge.is_empty() {
+            return None;
+        }
+        for at in cavity.iter().copied() {
+            alive[at as usize] = false;
+            in_cavity[at as usize] = false;
+        }
+        last = created.last().map(|(index, _)| *index).unwrap_or(last);
+    }
+    let tets: Vec<[u32; 4]> = tets
+        .into_iter()
+        .zip(alive)
+        .filter(|(_, live)| *live)
+        .map(|(tet, _)| tet)
+        .collect();
+
+    // Drop everything touching the super-tet, then canonicalise: each tet rotated to start at its
+    // smallest vertex with the orientation preserved, and the list sorted. R-P2 needs the output to
+    // be a function of the input, and the insertion order alone does not give that.
+    let mut out: Vec<[u32; 4]> = Vec::new();
+    for tet in tets {
+        if tet.iter().any(|id| *id >= base) {
+            continue;
+        }
+        // Slot 0 is the smallest vertex and slot 1 the smallest of the rest; the remaining two are
+        // then ordered by requiring positive orientation. That is unique given the four vertices,
+        // so the same tet written any of its 24 ways canonicalises to one form - and swapping the
+        // LAST two is the only orientation fix that leaves slots 0 and 1 alone.
+        let mut rest: Vec<u32> = tet.iter().copied().filter(|id| *id != tet_min(tet)).collect();
+        rest.sort_unstable();
+        if rest.len() != 3 {
+            // A repeated vertex: a degenerate tet that must not be emitted.
+            return None;
+        }
+        let mut rotated = [tet_min(tet), rest[0], rest[1], rest[2]];
+        match crate::meshgen::predicates::orient3d_filtered(
+            points[rotated[0] as usize],
+            points[rotated[1] as usize],
+            points[rotated[2] as usize],
+            points[rotated[3] as usize],
+        )
+        .0
+        {
+            0 => return None,
+            s if s < 0 => rotated.swap(2, 3),
+            _ => {}
+        }
+        out.push(rotated);
+    }
+    out.sort_unstable();
+    out.dedup();
+    // An empty result means every tet touched the super-tet, which means the real points span no
+    // volume - they are coplanar or worse. That is a refusal, not an answer: an empty list reads as
+    // "nothing to do" at the call site and would let a degenerate cell pass silently.
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+// AI-FUNC-SUMMARY: The original list-scanning Bowyer-Watson `delaunay_tets` replaced (plan LS-7), kept as the oracle its tests compare against; returns the same canonical tets; side effects: none.
+fn delaunay_tets_reference(points: &[Vec3], keys: &[NodeKey]) -> Option<Vec<[u32; 4]>> {
+    if points.len() < 4 || points.len() != keys.len() {
+        return None;
+    }
+    // A super-tet that strictly contains every point, far enough out that it does not decide any
+    // in-sphere question among the real points. Its vertices are appended to a LOCAL copy of the
+    // point list and every tet touching one is dropped at the end, so no identity escapes (§7.2).
+    let (mut lo, mut hi) = (points[0], points[0]);
+    for p in points {
+        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    let centre = lo.add(hi).scale(0.5);
+    let span = hi.sub(lo);
+    let reach = span.dot(span).sqrt().max(f64::MIN_POSITIVE) * 1000.0;
+    let mut work: Vec<Vec3> = points.to_vec();
+    let base = work.len() as u32;
+    for corner in [
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+    ] {
+        work.push(centre.add(corner.scale(reach)));
+    }
+    let oriented = |t: [u32; 4], points: &[Vec3]| -> Option<[u32; 4]> {
+        let (a, b, c, d) = (
+            points[t[0] as usize],
+            points[t[1] as usize],
+            points[t[2] as usize],
+            points[t[3] as usize],
+        );
+        match crate::meshgen::predicates::orient3d_filtered(a, b, c, d).0 {
+            0 => None,
+            s if s > 0 => Some(t),
+            _ => Some([t[1], t[0], t[2], t[3]]),
+        }
+    };
     let mut tets: Vec<[u32; 4]> = vec![oriented([base, base + 1, base + 2, base + 3], &work)?];
 
     // Ascending key order, so the sequence is a function of the geometry (§7.4).
@@ -7270,6 +7525,67 @@ mod tests {
 
     const QUANTUM: f64 = 1.0e-12;
     const TOL: f64 = 1.0e-12;
+
+    /// Plan LS-7: the walking, neighbour-flooding Bowyer-Watson returns exactly the list-scanning
+    /// one's tets - on random clouds, and on the degenerate sets a lattice cell is made of: grid
+    /// corners (cospherical by the dozen), points on a cell's faces and edges, and coplanar runs.
+    #[test]
+    fn the_walking_delaunay_equals_the_scanning_one() {
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut sets: Vec<Vec<Vec3>> = Vec::new();
+        for n in [4usize, 5, 8, 13, 30, 60, 120] {
+            for _ in 0..6 {
+                sets.push((0..n).map(|_| Vec3::new(next(), next(), next())).collect());
+            }
+        }
+        for m in [2usize, 3, 4] {
+            let mut grid = Vec::new();
+            for x in 0..m {
+                for y in 0..m {
+                    for z in 0..m {
+                        grid.push(Vec3::new(x as f64, y as f64, z as f64));
+                    }
+                }
+            }
+            sets.push(grid);
+        }
+        for _ in 0..20 {
+            let corners = [
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ];
+            let mut set: Vec<Vec3> = corners.to_vec();
+            for _ in 0..12 {
+                let (u, v) = (next(), next());
+                let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+                let k = (next() * 4.0) as usize % 4;
+                let [a, b, c] = [corners[k], corners[(k + 1) % 4], corners[(k + 2) % 4]];
+                let on_face = a.add(b.sub(a).scale(u)).add(c.sub(a).scale(v));
+                set.push(if next() < 0.3 { a.add(b.sub(a).scale(u)) } else { on_face });
+            }
+            for _ in 0..4 {
+                set.push(Vec3::new(next() * 0.3, next() * 0.3, next() * 0.3));
+            }
+            sets.push(set);
+        }
+        let mut compared = 0usize;
+        for points in &sets {
+            let keys = keys_of(points);
+            let fast = delaunay_tets(points, &keys);
+            let slow = delaunay_tets_reference(points, &keys);
+            assert_eq!(fast, slow, "differs on {} points", points.len());
+            compared += usize::from(slow.is_some());
+        }
+        assert!(compared > sets.len() / 2, "only {compared} sets tetrahedralised");
+    }
 
     // Helpers for the tetrahedralisation tests: keys at the module's usual quantum, and the volume
     // of a tet list read straight off the points.
