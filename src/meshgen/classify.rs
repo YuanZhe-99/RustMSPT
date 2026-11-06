@@ -591,6 +591,10 @@ struct ComponentGeometry {
     faces: Vec<ArrangedFace>,
     grids: Vec<ProjectionGrid>,
     defective: bool,
+    /// Closed (every edge used an even number of times, consistently) but meeting itself: parity
+    /// is undefined, and the winding number equals the SIGNED ray-crossing count, which the grids
+    /// answer in a few tests instead of a sum over every face (`signed_inside`).
+    signed: bool,
     /// Index into the arranged surface's faces of each entry of `triangles`.
     face_ids: Vec<usize>,
     /// The triangles S8 cuts along once the active mask is known: `triangles` minus faces S6
@@ -790,6 +794,7 @@ impl PointClassifier {
                 .collect();
             let faces: Vec<ArrangedFace> =
                 face_ids.iter().map(|id| surface.faces[*id].clone()).collect();
+            let closed_oriented = oriented_closed(&faces);
             let triangles: Vec<[Vec3; 3]> = faces
                 .iter()
                 .map(|face| {
@@ -830,6 +835,9 @@ impl PointClassifier {
                 // so the existing gate never fired and the fast path answered nonsense.
                 defective: classification == ComponentClassification::SolidDefective
                     || self_intersecting.contains(&component.x),
+                signed: classification == ComponentClassification::SolidClosed
+                    && self_intersecting.contains(&component.x)
+                    && closed_oriented,
             });
         }
         let extent = options.domain_max.sub(options.domain_min);
@@ -998,7 +1006,7 @@ impl PointClassifier {
     pub fn inside(&self, point: Vec3, slot: usize, uncertain: &mut usize) -> bool {
         let solid = &self.solids[slot];
         if solid.defective {
-            return winding_inside(point, &solid.faces, &self.vertices);
+            return defective_inside(point, solid, &self.vertices, self.reach, uncertain);
         }
         for (attempt, direction) in RAY_DIRECTIONS.iter().enumerate() {
             let direction = Vec3::new(direction[0], direction[1], direction[2]);
@@ -1199,7 +1207,8 @@ pub fn classify_lattice_memo(
                     if solid.defective {
                         // S2b could not certify this component's closure, so parity
                         // is not defined for it; the winding number is (§10.4).
-                        row[slot] = winding_inside(*point, &solid.faces, &surface.vertices);
+                        row[slot] =
+                            defective_inside(*point, solid, &surface.vertices, reach, &mut uncertain);
                         defective += 1;
                         continue;
                     }
@@ -1377,7 +1386,7 @@ pub fn classify_lattice_memo(
                     continue;
                 }
                 let inside = if solid.defective {
-                    winding_inside(centroid, &solid.faces, &surface.vertices)
+                    defective_inside(centroid, solid, &surface.vertices, reach, &mut uncertain)
                 } else {
                     RAY_DIRECTIONS
                         .iter()
@@ -1447,8 +1456,9 @@ pub fn classify_lattice_memo(
                         .scale(weights[0])
                         .add(surface.vertices[face.nodes[1]].scale(weights[1]))
                         .add(surface.vertices[face.nodes[2]].scale(weights[2]));
-                    winding_inside(sample.add(step), &solid.faces, &surface.vertices)
-                        && winding_inside(sample.sub(step), &solid.faces, &surface.vertices)
+                    let mut probes = 0usize;
+                    defective_inside(sample.add(step), solid, &surface.vertices, reach, &mut probes)
+                        && defective_inside(sample.sub(step), solid, &surface.vertices, reach, &mut probes)
                 });
                 if buried {
                     return false;
@@ -1482,6 +1492,79 @@ pub fn classify_lattice_memo(
 fn winding_inside(point: Vec3, faces: &[ArrangedFace], vertices: &[Vec3]) -> bool {
     let (w, _) = generalized_winding_number(point, faces, vertices);
     w.abs() > 0.5
+}
+
+// AI-FUNC-SUMMARY: Whether every directed edge of the faces is matched by as many uses in reverse - the closure under which a signed ray count IS the winding number (an every-edge-used-twice closure is not enough: a8's struts pass that and fail this); returns bool; side effects: none.
+fn oriented_closed(faces: &[ArrangedFace]) -> bool {
+    let mut balance: std::collections::HashMap<(usize, usize), i64> = std::collections::HashMap::new();
+    for face in faces {
+        let n = face.nodes;
+        for k in 0..3 {
+            let (a, b) = (n[k], n[(k + 1) % 3]);
+            if a < b {
+                *balance.entry((a, b)).or_insert(0) += 1;
+            } else {
+                *balance.entry((b, a)).or_insert(0) -= 1;
+            }
+        }
+    }
+    balance.values().all(|v| *v == 0)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: The winding number of a closed, self-intersecting component at a point, as the signed
+//   count of ray crossings along one direction.
+// Returns: Some(winding number) or None when the ray hit a degenerate feature.
+// Side effects: Counts filter escalations.
+// Notes: Each crossing counts +1 when the ray leaves through the face's front (the point on its
+//   back, `plane_side` -1) and -1 when it enters. On a surface where every edge is used an even
+//   number of times with consistent orientation - a union of closed shells cut along their
+//   intersection curves - that sum is the winding number exactly, at any point off the surface:
+//   the same integer `generalized_winding_number` approximates by summing solid angles over every
+//   face. Same exact tests and perturbation as `parity_along`.
+fn signed_along(
+    point: Vec3,
+    direction: Vec3,
+    reach: f64,
+    triangles: &[[Vec3; 3]],
+    grid: &ProjectionGrid,
+    uncertain: &mut usize,
+) -> Option<i64> {
+    let far = point.add(direction.scale(reach));
+    let mut winding = 0i64;
+    for index in grid.candidates(point) {
+        let triangle = triangles[*index as usize];
+        match segment_crosses_triangle(point, far, direction, triangle, uncertain) {
+            Crossing::Hit => {
+                let side = plane_side(triangle, point, direction, uncertain)?;
+                winding -= side as i64;
+            }
+            Crossing::Miss => {}
+            Crossing::Degenerate => return None,
+        }
+    }
+    Some(winding)
+}
+
+// AI-FUNC-SUMMARY: Inside test for a component routed off parity - the signed crossing count over the ray sequence when it is closed (`signed`), the generalized winding number otherwise or when every ray degenerates; returns bool; side effects: counts filter escalations.
+fn defective_inside(
+    point: Vec3,
+    solid: &ComponentGeometry,
+    vertices: &[Vec3],
+    reach: f64,
+    uncertain: &mut usize,
+) -> bool {
+    if solid.signed {
+        for (attempt, direction) in RAY_DIRECTIONS.iter().enumerate() {
+            let direction = Vec3::new(direction[0], direction[1], direction[2]);
+            if let Some(w) =
+                signed_along(point, direction, reach, &solid.triangles, &solid.grids[attempt], uncertain)
+            {
+                return w != 0;
+            }
+        }
+    }
+    winding_inside(point, &solid.faces, vertices)
 }
 
 // ---------------------------------------------------------------------------
@@ -1810,5 +1893,50 @@ mod tests {
         eprintln!("[GK-1 ref] {certified} of {total} certified, {far_certified} of {far_total} far points");
         assert!(far_certified * 100 >= far_total * 95, "{far_certified} of {far_total} far points certified");
         assert!(certified > 0, "{certified} of {total}");
+    }
+
+    /// LS-7: on two overlapping outward cubes - closed, self-intersecting, parity undefined - the
+    /// signed ray count is the number of cubes containing the point, which is the winding number.
+    #[test]
+    fn the_signed_ray_count_is_the_winding_number_of_overlapping_shells() {
+        let cube = |lo: Vec3, hi: Vec3| -> Vec<[Vec3; 3]> {
+            let c = |i: usize| {
+                Vec3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                )
+            };
+            // Outward quads (corner bits x=1, y=2, z=4).
+            let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+            quads.iter().flat_map(|q| [[c(q[0]), c(q[1]), c(q[2])], [c(q[0]), c(q[2]), c(q[3])]]).collect()
+        };
+        let (a_lo, a_hi) = (Vec3::new(0.1, 0.1, 0.1), Vec3::new(0.6, 0.6, 0.6));
+        let (b_lo, b_hi) = (Vec3::new(0.35, 0.3, 0.25), Vec3::new(0.9, 0.85, 0.8));
+        let mut tris = cube(a_lo, a_hi);
+        tris.extend(cube(b_lo, b_hi));
+        let volume: f64 = tris.iter().map(|t| t[0].dot(t[1].cross(t[2]))).sum::<f64>() / 6.0;
+        assert!(volume > 0.0, "fixture must be outward, got {volume}");
+        let within = |p: Vec3, lo: Vec3, hi: Vec3| {
+            p.x > lo.x && p.x < hi.x && p.y > lo.y && p.y < hi.y && p.z > lo.z && p.z < hi.z
+        };
+        let reach = 4.0 * 3f64.sqrt();
+        let grids: Vec<ProjectionGrid> = RAY_DIRECTIONS
+            .iter()
+            .map(|d| ProjectionGrid::build(&tris, Vec3::new(d[0], d[1], d[2])))
+            .collect();
+        let mut checked = 0usize;
+        for p in test_points(Vec3::new(0.5, 0.5, 0.5), 3000) {
+            let expected = i64::from(within(p, a_lo, a_hi)) + i64::from(within(p, b_lo, b_hi));
+            let mut uncertain = 0usize;
+            let w = RAY_DIRECTIONS.iter().enumerate().find_map(|(k, d)| {
+                signed_along(p, Vec3::new(d[0], d[1], d[2]), reach, &tris, &grids[k], &mut uncertain)
+            });
+            if let Some(w) = w {
+                assert_eq!(w, expected, "at {p:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 2900, "{checked} of 3000 decided");
     }
 }
