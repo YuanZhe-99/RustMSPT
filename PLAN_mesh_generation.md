@@ -1,6 +1,6 @@
 # PLAN v3 (rev 3.4) — mesh generation (`mesh` pipeline)
 
-**Status: plan of record from 2026-09-01, and the only plan document.** **Committed once, on the
+**Status: master plan of record from 2026-09-01.** **Committed once, on the
 owner's instruction of 2026-09-24, and to be destroyed when every subtask in §11 is done** (M-8.3):
 the specs, `AGENTS.md` and the docs are the durable record; this file is not. It replaces the previous
 `PLAN_mesh_generation.md` (10,490 lines: the rev-2 plan and 66 recorded steps), which was deleted
@@ -10,7 +10,15 @@ numbers, so a citation like *record §6.49* resolves to A-§6.49), and the desig
 only there — stage designs S9–S11, the ID semantics not in the specs, the determinism modes, the
 GPU/CPU split, the scale envelope, the synthetic test suite, the acceptance-case definitions, the
 GPU phases — in **Appendix B**. An implementer needs this document, the three `SPEC_*.md` freezes
-and `AGENTS.md`'s meshgen lessons; nothing else.
+and `AGENTS.md`'s meshgen lessons, plus the applicable incremental execution plan linked below.
+
+**Incremental execution plan, 2026-11-03 (owner request):**
+[`PLAN_mesh_generation_low_samr.md`](PLAN_mesh_generation_low_samr.md) specifies the low-SAMR
+feature-preserving approximate-geometry algorithm, FEniCS research and measured performance work
+for M-4.5/M-4.5b, M-4.6, M-5 and M-6.5/M-6.8. It supplements this master plan; existing completed
+subtasks stay completed. LS-0 is in progress (first round 2026-11-05, recorded there); LS-1..LS-8 are not implemented. Start with its current-state
+audit rather than treating the historical September §2 below as the latest implementation state.
+The frozen specs remain normative until the supplement's explicit contract revisions land.
 
 **Branch, 2026-10-16.** At the owner's request mesh generation left `main` and continues on the
 `meshgen` branch, in the worktree `~/workspace/src/RustMSPT-meshgen`; `AGENTS.md` (§1) has the

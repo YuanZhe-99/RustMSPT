@@ -750,6 +750,7 @@
 | `intern_trace_points` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 每个迹线弦端点只内化一次：在其所在的面边上（`trace_point_on_edge`）或面内部，并记录每个面的弦编号。 |
 | `triangulate_faces` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 按点集和弦对迹线改变的每个面三角剖分；记录失败及原因。 |
 | `commit_attempts` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | `[PLC-PASS]` 统计，并提交每个单元的 §7.4 结果（计划、边界、面三角剖分、拒绝原因）。 |
+| `cell_holds_input_vertex` | 网格生成 | `src/meshgen/cut/plc_pass.rs` | 某组分 S8 曲面多边形的顶点是否严格位于格子单元内部（距每个面平面至少 `weld`）。这样的单元即使没有增强面也送进 §7.4：单元内的角点不会在面上留下 §5.2 无法表达的迹线，§6 的表会用一个平面把它切掉（计划 LS-4；背景 12、级数 1 的 a2 与 a4）。 |
 | `assemble_escalated` | 网格生成 | `src/meshgen/cut/assembly.rs` | 组装一个升级单元：经面缓存处理各面，再走 §7.4 计划、面片切分扇或整胞扇，并按 §7.5 标记。 |
 | `census_by_path` | 网格生成 | `src/meshgen/cut/plc_checks.rs` | 只打印（`RUSTMSPT_PLC_DIAG`）：承诺与实际承载的面、泄漏、T 形节点、重复、`[V6]` 跳变、离曲面面积和退化单元，按发出路径计。 |
 | `census_bad` | 网格生成 | `src/meshgen/cut/plc_checks.rs` | 只打印：坏单元（`[V4]` 的度量）按发出路径计。 |

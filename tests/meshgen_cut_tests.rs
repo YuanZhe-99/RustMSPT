@@ -1308,3 +1308,55 @@ fn every_side_assignment_agrees_with_the_face_split_table() {
         disagreements.iter().take(4).collect::<Vec<_>>()
     );
 }
+
+
+#[test]
+// AI-FUNC-SUMMARY: The a2 cube at a fixed background of 12 cells and level 1 keeps its whole volume - a corner strictly inside a transition cell is not cut off by one plane (plan LS-4, LS-0's witness: cell 30830 lost the corner (0.7683)^3 before `cell_holds_input_vertex`).
+fn a_corner_inside_a_cell_is_not_cut_off() {
+    use rustmspt::config::meshgen::MeshGenConfig;
+    use rustmspt::io::vtu::{load_vtu, VTK_TETRA};
+    use rustmspt::pipeline::meshgen::MeshGenPipeline;
+    use rustmspt::pipeline::Pipeline;
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("mesh.vtu");
+    let input = std::path::PathBuf::from("data/fixtures/meshgen/acceptance/a2_cube.stl");
+    let yaml = format!(
+        "meshgen:\n  inputs:\n    - stl: {}\n  domain: {{ min: [0,0,0], max: [1,1,1] }}\n  \
+         sizing: {{ background: {{cells: 12}}, max_level: 1}}\n  \
+         snapshots: key\n  output: {{ vtu: {} }}\n",
+        input.display(),
+        output.display()
+    );
+    let config: MeshGenConfig = serde_yaml::from_str(&yaml).unwrap();
+    MeshGenPipeline { config }.run().unwrap();
+    let doc = load_vtu(&output).unwrap();
+    let get = |a: Option<&rustmspt::io::vtu::DataArray>| -> Vec<i64> {
+        let a = a.expect("array present");
+        (0..a.data.len()).map(|i| a.data.get_i64(i)).collect()
+    };
+    let region_key = get(doc.cell_array("region_key"));
+    let offsets = get(doc.field_array("RegionSetOffsets"));
+    let members = get(doc.field_array("RegionSetComponents"));
+    let holds_cube = |key: i64| -> bool {
+        let key = key as usize;
+        let start = if key == 0 { 0 } else { offsets[key - 1] as usize };
+        members[start..offsets[key] as usize].contains(&1)
+    };
+    let point = |i: i64| -> Vec3 { doc.points[i as usize] };
+    let mut inside = 0.0;
+    for c in 0..doc.types.len() {
+        if doc.types[c] != VTK_TETRA || !holds_cube(region_key[c]) {
+            continue;
+        }
+        let n = doc.cell(c);
+        let tet = [point(n[0]), point(n[1]), point(n[2]), point(n[3])];
+        inside += tet[1].sub(tet[0]).cross(tet[2].sub(tet[0])).dot(tet[3].sub(tet[0])).abs() / 6.0;
+    }
+    // The fixture's cube, read back off the STL's own coordinates (float32).
+    let (lo, hi) = (0.2317_f32 as f64, 0.7683_f32 as f64);
+    let expected = (hi - lo).powi(3);
+    assert!(
+        (inside - expected).abs() <= 1.0e-6 * expected,
+        "the cube meshed {inside:e} of {expected:e}"
+    );
+}

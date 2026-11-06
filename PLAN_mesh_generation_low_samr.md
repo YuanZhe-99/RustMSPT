@@ -1,0 +1,385 @@
+# 增量 PLAN：低阶 SAMR、保特征几何与性能
+
+**日期：2026-11-03。审阅基线：`meshgen` / `4b783e87c2ca23d07ffd16afd56d3e8a982df6e9`。**
+
+本文件是 [主计划](PLAN_mesh_generation.md) 的增量执行说明，细化 M-4.5/M-4.5b、M-4.6、M-5、M-6.5/M-6.8；已有任务的完成状态保持原记录。本文的 **LS-0 进行中（见“LS 进度记录”），LS-1..LS-8 待实施**。本次完成的是文档审阅、方案和外部调研，没有运行新的网格/性能实验。
+
+## 0. 给接手 Coding Agent 的结论
+
+用户要的是：**平滑曲面在明确误差内近似；真正锋利的边、角、交线准确保留；背景网格之下通常只细化 0–2 级。**
+
+采用一条明确路线：
+
+> 固定背景与资源预算 → 建立原始特征/接触约束 → 保特征的有界曲面简化 → 在有效曲面上切割并显式恢复特征 → 只对未满足的局部约束细化 → 独立验证误差、拓扑和 FEM 质量。
+
+关键不是把 `max_level` 改成 2，也不是把验证器容差一起调大。必须同时减少切割前的曲面约束数量、解决粗网格上的特征恢复，并让细化停止条件读懂近似几何语义。**SAMR 级数、曲面三角片数、局部 Steiner 点数、最终单元数需要分别受控。**
+
+阅读顺序：本文件 → 主计划 §11 的最新进度/§12 的决策 → 三份 `SPEC_meshgen_*` → `docs/en-us/algorithms/meshgen-cut.md` → 相应函数参考。主计划 §2 是 **2026-09-01 历史审计**，不能当当前状态。本文是待实施设计，不直接修改冻结规范；LS-1 必须先完成规范增量。
+
+## LS 进度记录
+
+**2026-11-05，LS-0 第一轮（微集 a1–a4）。** 构建：`4b783e8` + 本轮 runner 改动，release，8 线程，`--jobs 1`；数据在 `data/output/low_samr_ls0/`（`build_identity.txt`、`baseline.{txt,json}`、`ladder.{txt,json}`、各案例 `gated/<case>.mesh.log`）。`run_acceptance.py` 新增 `--ladder CELLS:L0,L1,...`：去掉两个分数，固定背景并只改级数。
+
+| 案例 | 现有矩阵配置 tets / `[V13]` | bg12 L0 | bg12 L1 | bg12 L2 |
+|---|---|---|---|---|
+| a1 球 | 36,830 / PASS | 19,023 / PASS | 同 L0（逐字相同） | 同 L0 |
+| a2 立方体 | 131,612 / PASS | 14,797 / PASS | 48,413 / **FAIL** cover 98.512 % | 同 L1 |
+| a3 球∩立方体 | 209,198 / FAIL on 99.991 % | 20,624 / FAIL on 99.606 % | 53,291 / FAIL cont/cover/on 100.000 % | 110,343 / FAIL on 99.997 % |
+| a4 嵌套 | 1,477,063 / FAIL cover 99.948 % | 21,737 / PASS | 30,930 / **FAIL** cover 97.931 %，体积 0.247 % | 86,127 / FAIL cover/cont 100.000 % |
+
+`[V1]`/`[V3]`/`[V9]`/`[V10]` 全部 PASS。墙钟（含 `RUSTMSPT_PLC_DIAG` 普查）现有配置 a1 2.6 s、a2 3.5 s、a3 13.6 s、a4 38.9 s；bg12 下全部 ≤ 8.7 s，峰值 ≤ 183 MB。结论与见证：
+
+1. **级数不是主要成本来源；源才是。** a1 在 bg12 下 0 个 sizing 源，L0/L1/L2 网格逐字相同，L0 即精确 PASS，单元数为现有矩阵配置的 52 %。现有矩阵配置的 a1 是 16³ 背景（h=0.0866，4,096 叶），同样 0 源；差别全在背景格数。
+2. **级数增加不单调。** a2 在 L0 PASS，L1/L2 FAIL（168 个锁曲线源只要求一级）：唯一的跨折面面片在立方体最大角 (0.7622, 0.7622, 0.7622)，面积 2.9e-4，外加 1 个误标胞（1.79e-6）。a4 在 L0、L2 通过，L1 FAIL：嵌套小立方体上 24 个跨折面面片、14 个离面节点，体积误差 0.247 %。这两处是 LS-4（粗网格角点/锐边恢复）的最小见证，位于过渡区，先于任何近似模式工作。
+3. **a3 的残余与级数无关**：L0 99.606 %、L2 99.997 %、现有配置 99.991 %，L1 恰好 100.000 %，其 FAIL 来自 22 个面积约 3e-8 的面片部分越出输入面（显示精度下为 100.000 %）；a4 L2 同类 12 个。
+4. **更正 §6.1：** `[STAGE-RSS]` 读的是 `/proc/self/status` 的 VmHWM（进程高水位，单调），所以 `perf_envelope.py` 取各阶段最大值即为截至最后一个阶段行的进程峰值，不会漏掉阶段内部峰值；漏掉的只有最后阶段行之后的少量工作。无需 `/usr/bin/time`（本机也未安装）。
+
+**2026-11-05，LS-4 第一项落地：胞内输入顶点送 §7.4。** a2 L1 的唯一 FAIL 是立方体角点 (0.7683)³ 严格位于格胞 30830 内部：三条棱只在该胞的面上留下已有节点（棱穿面处），没有任何“增强面”，于是该胞未进 §7.4，§6 的表用过三个切点的一个平面把角削掉（`prov 1`、`plc 0`）。新增 `cell_holds_input_vertex`（`cut/plc_pass.rs`）：某组分 S8 多边形的顶点距四个面平面都超过 `weld` 时，该胞与升级胞同样送 §7.4。结果：
+
+- 扫描 bg12：a2 L1/L2 FAIL → **PASS**（cover 98.512 → 100.000 %，误标 1 → 0，48,413 → 48,418 tets）；a4 L1 FAIL → **PASS**（cover 97.931 → 100.000 %，体积误差 0.247 → 0.000 %，30,930 → 30,954 tets）；其余 9 个运行指标完全相同。
+- 全矩阵 27 例（`acceptance_ls1` 对 `acceptance_zs21`）：检查状态、tets、cont/cover/on 全部相同，`[PLC-PASS]` traced 计数逐一相同——规则在现有矩阵配置上从未单独触发。
+- R-P2：a2/a4 bg12 L1 在 1 与 8 线程下 delivered/contract 逐字节相同。
+- 回归测试 `a_corner_inside_a_cell_is_not_cut_off`（a2 立方体，bg12 L1 全流水线）：关闭该规则时失败（立方体少 1.02e-6），开启时通过。均匀格子上的同类测试在旧代码下也通过，已弃用——缺陷只出现在过渡胞。
+
+下一步（LS-0 续）：扩扫 a6a/a7a/a8 与 bg 8/16/24；仍需 owner 提供高 SAMR 运行的 config/log。
+
+## 1. 当前进度和问题：已核对的事实
+
+本节来自 [当前进度卡](data/fixtures/meshgen/acceptance/atlas/progress.json)、主计划 §11、[函数参考](docs/en-us/reference/meshgen.md)；数字为已记录的 2026-10-18/19 实验，不是本次重测。
+
+| 项目 | 当前状态 | 对本增量的意义 |
+|---|---|---|
+| 交付与共形 | S9/S10/S11、VTU/INP、比较器已存在；进度卡记录 `[V1]–[V3]` 通过、FEM 冒烟 29/29 | 不能再沿用“只到 S8、必然非零退出”的旧状态；冒烟通过不等于 P3/P4 全部达标 |
+| 分辨率阶梯 | `background + max_level` 已支持；`L=0` 为均匀背景；任意轴向 cell 数可实现 | 直接复用 M-1.8；级数相对背景，不是绝对 octree 深度 |
+| `auto` | `MeshGenParams::resolution()` 明确拒绝 `background: auto` 或 `max_level: auto`；M-4.6 未开始 | “Auto SAMR 极高”应先定位为当前 sizing/K1 的细化、外部驱动还是另一二进制；不能假称已找到一个现成 auto 控制器 |
+| 近似模式 | `fidelity: {mode: approximate, tolerance_frac: 1e-3}` 已用于 **S9** 的平滑区域收缩/滑动 | 曲面抽稀尚未发生在切割之前，S2/S4/S8 成本已付出；当前角点/中点/重心采样不是连续 Hausdorff 证明 |
+| 近似收益 | a1 不达标 tets 13,889 → 27，tets −35%；a3 → 615，tets −23%，`[V5]` WARN | 已证明值得延伸；27/615 仍非零，不能把它写成质量问题已解决 |
+| 精确几何残余 | 最新整胞扇：a9 25、p1 15、a12 6、a8_r 2，a6a_r/a6b_r/a8/a11 各 1 | 仍有非星形块、环面块、共面 cap 等结构性困难；近似模式不能授权整胞扇丢特征或材料 |
+| 锋利小特征 | p1 已记录约 7° 的输入刀片楔角，局部已到 sizing floor | 增加级数不是通用解；保角与 10° 最小二面角可能数学上冲突，仍属 D-7 |
+| 薄区 | M-4.3、M-4.9、内聚层 M-6.7 未完成 | 不能让新 auto 默认依赖尚未通过验收的 sheet/cohesive 路径 |
+
+**已有性能工作必须复用：** `polygons_near`、S2 registry 索引、`curve_pierce_points_grouped`、S6 跨 K1 的 classifier/精确坐标 memo、S9 `bad_list` 缓存、并行有序 VTU 格式化均已落地。S8 已分为 `cut/{plc_pass,assembly,plc_checks}.rs`；不要把这些当待开发的优化。
+
+主计划 M-6.8 记录矩阵阶段时间从 2,193 s 降到约 1,200 s；后期一次分项仍有 S8 636 s、S9 151 s。它们是不同 revision/带并发验证的历史运行，不可拼成当前单案例基准。M-6.5 记录约 1,200–2,100 B/tet 的进程内存，远高于 `perf_envelope.py` 的约 300 B/tet 包络。S6 GPU 已实现，Iris Plus 655 上记录 13.4 → 10.2 s，不能再写“没有 GPU 内核”或许诺端到端数倍加速。
+
+证据导航见 [审阅笔记](research_notes/低阶%20SAMR%20增量方案/current_audit.md)。尚缺用户所指高-SAMR 运行的具体 config、二进制身份和 stage log；LS-0 先取证，不阻塞本文方案。
+
+## 2. 新的几何与级数合同
+
+### 2.1 约束分层
+
+| 对象 | 必须满足 | 允许变化 |
+|---|---|---|
+| 角点 | 稳定身份、位置、相邻曲线及材料扇区 | 仅数值构造包络内误差 |
+| 锋利边、交线、开口 rim、接触边界 | 在输出中有连续网格边链，正确端点/分支/径向材料顺序 | 可细分；初版只删除能证明共线且不承担拓扑身份的冗余分点 |
+| 平滑 patch | 有来源的双向距离上界、体积误差和无新相交 | 可减少三角片和改变面内连边，不跟随 STL 的每条剖分边 |
+| 平面与接触面 | 平面、双方标签、接触关系保持 | 同一平面内可重剖分；同一几何面只维护一份 |
+| 拓扑/材料/共形 | 无新增裂缝、重叠、反转、丢体、乱标签；共享面一致 | 不用近似容差豁免这些检查 |
+| 薄壁/细孔/窄隙 | 保留原来的两侧与连通关系，或采用用户明确选择且已实现的建模语义 | 不因“足够接近”自动合并、封孔或消掉刀片 |
+
+“精确保边角”是相对于输入的特征折线及冻结数值规则，不是声称从 STL 恢复了未知 CAD。`envelope.eps_frac` 是数值/条件化尺度，**不是曲面形状误差旋钮**。不得扩大焊接容差、改变 exact predicates 或将所有 STL 顶点锁成真实角点来实现本需求。
+
+### 2.2 几何对象和误差账本
+
+维护三个独立对象，禁止从最终输出反推验收目标：
+
+1. `G_input`：不可变原始输入与文件 hash。
+2. `G_ref`：条件化、精确 arrangement、优先级和域盒裁剪后的**有效参考边界**；保留原始来源，条件化造成的位移/拓扑修复单独记账。
+3. `G_eff`：只在 approximate 新策略下，由 `G_ref` 生成的简化 meshing surface；在 S3–S9 运行前冻结、保存并散列。S6、S7、S8 必须使用一致的有效几何，不能对 `G_eff` 切割却拿 `G_input` 重判每个近边界子单元。
+
+`D = domain diagonal`；现有调用实际传入的 `tolerance_frac * D` 继续作为用户模型误差 `δ_total`。报告同时给模型单位与归一化单位。对已裁剪/优先级隐藏的 patch，比较其真实可见部分；原始输入中的有意隐藏部分不算漏面。
+
+条件化/重合合并也会消耗误差：若其对同一可见输入的双向位移上界是 `δ_cond`，剩余预算为 `δ_model = δ_total - δ_cond`；负值立即报告冲突。不能只记下条件化误差，却又把整份容差花第二次。原始缺陷修复改变拓扑或尚无位移证书时，必须声明原始输入合同未获认证，不将 repaired-model PASS 说成 original-input PASS。
+
+建议初始分配 `δ_eff ≤ δ_model/2`、`δ_move ≤ δ_model/2`：
+
+```text
+d_H(G_ref, G_eff) <= δ_eff
+d_H(boundary(M), G_eff) <= δ_move
+d_H(boundary(M), G_ref) <= δ_model      # independently checked as well
+d_H(boundary(M), visible(G_input)) <= δ_total
+```
+
+双向检查按对应 patch/组件及侧别进行；不得让邻近的另一孔壁“代替”本 patch 通过。首次落地令 `δ_move=0`，S9 对简化后的面仍用精确约束；这样先减少输入约束，不同时改两层几何。后续允许 S9 离开 `G_eff` 时，才启用剩余误差份额及新的近似验收合同。
+
+**规范冲突显式处理：** 主计划 M-4.5b 目前设想 P3 对 `G_eff` 精确，现有 S9 又允许离面移动。本增量将 exact 的 P3 与 approximate 的“拓扑/特征硬约束 + 有界误差”分别定义。LS-1 修订 contracts §5、geometry 条件化/切割合同、numerics 的误差界；不把 exact 的 `[V13]` FAIL 全局降为 WARN。配置省略新策略时维持既有行为，明确迁移已有 S9-only approximate 用户。
+
+### 2.3 0–2 级是有资源边界的目标
+
+`h_bg,i = extent_i / background_cells_i`，相对级数 `L` 的边长为 `h_bg,i / 2^L`。输出必须同时包含：背景各轴 counts/实际边长、相对最大级数、绝对 octree 深度、各级 leaf 数、S8 后 tets、Steiner 点。
+
+- 新的 bounded 策略默认 `L_cap=2`，从需求最低级开始，允许只用 0 或 1。
+- 背景在 preflight 后冻结。不得为了“显示 L=2”把背景偷偷加密 10 倍；禁止重试时降低 `h_bg`。
+- `background:auto` 初版按主计划的 far-field 尺度 `0.05D` 拟合域盒，再检查背景数预算；不由全局最小曲率半径/最薄间隙反推一个极密背景。
+- 这与 M-4.6(c) 的 `h_bg <= h_need * 2^L` 有意不同：**只对新的 bounded 策略**取消这种暗中转移细化成本的规则，需在规范增量中列出。
+- 所有合法输入不可能同时保证 L≤2、任意小特征精确、固定单元预算和统一质量下限。到达预算时输出带位置/特征 ID 的 `resolution_limited`、`feature_recovery_failed`、`quality_conflict` 或 `budget_exceeded`，而不是成功交付错误网格。状态名称为拟议接口。
+- 全局 octree cap 不限制单胞 PLC 的复杂度；另设局部点数/尝试数/最终 tets cap。超限同样显式失败。
+
+## 3. 具体算法
+
+### 3.1 建立不能被简化跨越的特征图
+
+复用 S1 的 feature 检测和 S2 的精确 registry，构造 `FeatureGraph + PatchAtlas`（拟议类型）。
+
+1. 按原有 `feature_angle_deg` 检测 sharp，保留 rim、非流形边和交线；接触 patch、优先级可见边界、域盒交线加入语义约束。参考 S1 的真实 corner，而不是未经筛选的 `ArrangedSurface::corner_nodes`。
+2. smooth patch 是由未锁边连接的面集合，不要求整块全局共面，否则球面又会碎成无数 patch。每个 patch 带组件集合、侧别、原始面来源和锁边界。
+3. 粗糙 STL 的二面角不总是真实物理锐边。初版保守沿用当前检测，输出疑似伪特征统计；后续显式 feature override 必须用稳定的来源身份表示。禁止为压级数自动删除 p1 的尖鳍。
+4. 每条曲线记录端点/分支与参数区间，每个 corner 记录其相邻曲线；生成独立 `FeatureObligation`。即使一个小实体完全落在一个背景胞内、胞角点均在外侧，也必须登记其面/曲线/角点约束。
+
+### 3.2 在切割前构造有效曲面：受约束 QEM + 硬验收
+
+**第一版插在精确 S2 之后、S3 之前。** 这是 M-4.5 的实施顺序调整：先知道交线与接触在哪里，再简化。直接在 S0 分别简化每个 STL 会移动两物体的交线，无法满足精准捕捉；S0 前置加速是后续可证明无交互区域的优化，不是第一版前提。
+
+对每个可简化的 manifold smooth patch：
+
+1. 为顶点累计面积加权平面二次型 `Q = Σ A_f p_f p_fᵀ`（`p_f` 为单位法向的四分量平面方程），以边收缩的 QEM 代价排序；平面/特征约束限制候选位置。QEM 仅用于排序，**不是 Hausdorff 误差证明**。[调研来源 R9](reports/低阶%20SAMR%20增量方案.md)
+2. 队列按 `(cost.total_cmp, stable_edge_key)` 排序；初版顺序提交，邻域版本号使过期提案失效。纯候选计算可并行，浮点累计保持规范顺序。
+3. 拒绝跨 patch、跨标签、跨材料侧、锁角/锁曲线改变、违反 link condition、退化或翻面、产生自交或新的跨组件相交的收缩。非流形区域原样保留，不能套 manifold link condition 假称已证明。
+4. 对变更面的 swept box 做 broad phase，再对相关原始/有效面执行可靠窄相检查；仅检查最终位置不足以证明没有跨过邻壁。接触面共同重剖分，不能两侧独立简化。
+5. 每次变更对不可变 `G_ref` 重新认证双向误差；反向检查覆盖该变更的全部 source footprint，并将不变 collar 纳入候选面集合。拒绝累积漂移，不能只比较“本次改前 vs 改后”。
+6. 局部允许误差进一步受已认证间隙约束，例如 `δ_patch <= 0.1 * separation_lower_bound`（拟议保守常数）。无可用下界或靠近接触/薄区时锁住该邻域，不猜一个距离。两壁位移预算相加仍须小于原间隙，另验连通与接触关系。
+7. 每个闭合可测实体维护顺序更新的有符号体积；全局检查每个可见材料区域的相对/绝对体积误差。自交与优先级重叠使用 union/priority-resolved 体积，不对原始三角汤盲用散度总和。若只具采样参考体积，报告其区间，不能包装为精确体积保证。
+8. 满足目标误差后尽量降低面数；最短边/最小面片不是继续细化背景的自动理由。受锁边界所限无法继续简化时报告约束成本。保留旧点到新实体的多对多来源映射。
+
+结束时重建/验证拓扑和查询索引，核对原特征图、接触图、组件身份与材料径向顺序；禁止将简化造成的新相交交给 S2 悄悄接纳。改变的只是允许近似的 patch，不能借新 arrangement 改模型。S4 曲率估计须按有效 smooth patch 的尺度计算，避免重新使用被 arrangement 截短的 chord。
+
+### 3.3 连续误差认证：不能只采几个点
+
+实现可复用的双向 triangle-to-patch 上界验证（拟议 `fidelity.rs`）：
+
+```text
+certify_triangle(T, target_patch, delta):
+    c = deterministic representative point of T
+    [d_lo, d_hi] = bounded distance(c, target_patch)
+    rho = upper bound of max(|v-c| for vertices v of T)
+    if d_hi + rho <= delta: ACCEPT
+    if d_lo > delta: REJECT with witness c
+    if certificate work budget exhausted: UNKNOWN
+    split T at the longest edge, with canonical tie order; recurse
+```
+
+距离函数是 1-Lipschitz，故 `d_hi + rho` 是整个子三角形的上界。顶点/重心只能给下界线索；求最近点和 `rho` 的计算也要含舍入误差界，不能将普通 f64 值冒充 certified interval。可先用“整个 T 属于同一目标三角片/平面覆盖”的精确快路径降低认证成本。
+
+两方向均执行，保留每个 patch 的最大下/上界、未决子面数和工作量。`UNKNOWN` 不是 PASS：简化操作回滚；最终验证未决则不交付合格结果。几何认证自身也受任务数/内存预算约束，避免把 meshing 省下的时间全部花在无限细分验证上。独立 `mesh-verify` 必须能读取冻结的 G_ref/G_eff、来源映射与 hash；缺少目标文件或 hash 不匹配不能跳过后算通过。
+
+另外验证 feature chain 的完整参数区间覆盖、角点星邻域、孔/薄壁连通、材料侧别。**双向距离小不等于拓扑正确**；两片近邻曲面或小孔就是反例。
+
+### 3.4 尺寸场与粗网格特征恢复
+
+平滑区使用曲率弦高预测作为候选尺寸：
+
+```text
+chord sag ≈ kappa * ell^2 / 8
+ell_candidate = sqrt(8 * delta_shape / max(kappa, kappa_floor))
+L_candidate = clamp(ceil(log2(h_bg / h_candidate)), 0, L_cap)
+```
+
+这是局部光滑曲面的估算，不是离散 STL 的全局误差证书；最终以 §3.3 为准。`ell_candidate` 是曲面跨度，不直接等于胞边长：按胞的实际对角线和既有 snap 位移界换算 `h_candidate`；零曲率不产生额外 shape 细化，估计器的下限/噪声规则在 LS-1 命名。各向异性背景使用实际轴向尺度/面片跨度，不拿单个 longest edge 偷换最窄方向。曲率与局部特征估计复用现有 across-edge width 修正，不能退回“短 polar edge = 极大曲率”的旧误判。
+
+**锋利边/角走约束恢复，不走 `h→0` 的逼近：**
+
+- 将特征段与背景面/胞相交，face/edge 上的点由规范 registry 一次分配，进入 `FaceTriCache`；共享面仅由其完整约束决定，维持 J1。
+- 胞内部的曲线段、角点、闭合 pocket 都进入局部 PLC，不以“是否已有胞边穿越/是否 S7 恰好捕捉”作为存在条件。交线节点同时关联所有相关 patch，不能猜一对组件。
+- 复用 `constrained_face_triangulation`、`constrained_tets`、现有 facet recovery 与有守护的 fallback；补齐缺失约束/恢复能力，不重写一套 mesher。
+- 必须有网格边链覆盖曲线全区间，位置和径向材料扇区均正确；“几个节点落在曲线上”不够，端点和中点都近曲线也不能替代整条曲线的覆盖。
+- 局部恢复失败先分清缺失 trace、K1/pocket、非星形/环面、输入强迫低质量、预算不足。结构性失败记录 dump，不能一律转成更小 sizing source。
+- 需要共享面新增点时，通过 face-owned 提案统一更新相邻胞并重试；不得在某胞内单方面往公共面插点。新点总量受资源合同约束。
+- 不放宽 S7 的 `0.30*l_min` 移动上限，不重复已被否定的“不断 refine 就能捕获锁曲线”。
+
+### 3.5 有界细化状态机
+
+```text
+prepare G_ref, FeatureGraph, immutable G_eff, query indexes
+freeze background + resource limits
+build a level-0..2 request field from shape estimates and admitted constraints
+repeat with deterministic work limits:
+    preflight predicted leaves/tets/peak bytes, including strong 2:1 closure
+    mesh with existing S4..S9 and explicit feature obligations
+    audit topology/materials/features/geometry/quality separately
+    if all required gates pass: finalize, verify exported files, deliver
+    classify failures by cause and produce local witnesses
+    repair recoverable feature/quality neighborhoods at the same level
+    if no certified progress and no admissible local refinement:
+        emit named unresolved result + diagnostics; stop without success
+    mark only failed neighborhoods that can benefit from refinement
+    enforce strong 2:1 balance, respecting global and per-input caps
+```
+
+每个请求必须带 `reason`、source entity、失败量、预计额外 leaves/tets、可测改善指标。误差已经在预算内的光滑面不因“未逐片复刻原 STL”升级。质量优化按坏单元局部队列处理，不将统一质量失败直接升级整个模型。平衡传播的代价也进入预算。
+
+有限性由级数上限、每胞 PLC/Steiner 上限、全局工作量上限和重复状态检测共同保证。单用 L≤2 不能阻止局部重试死循环。墙钟 watchdog 可中断并保存诊断，但不能决定哪一个几何结果算成功，避免线程速度影响结果。
+
+## 4. 配置与报告接口（区分现有和拟议）
+
+**现在已经可用的配置片段**，但它只设置现有 S9 approximate，不能代表上述算法已实现：
+
+```yaml
+meshgen:
+  fidelity: {mode: approximate, tolerance_frac: 1.0e-3}
+  sizing:
+    background: {cells: [24, 24, 30]}
+    max_level: 2
+```
+
+**以下是 LS-1 待冻结的扩展草案，当前不可执行。** 保留现有字段，新增字段在 parser、hash、验证器、文档与示例中一起落地；资源数值是开发用例示意，非所有模型的生产默认值。
+
+```yaml
+meshgen:
+  cpu_max: 8                              # Proposed: one pipeline-wide worker budget
+  fidelity:
+    mode: approximate
+    strategy: feature_envelope             # Proposed; absent preserves legacy semantics
+    tolerance_frac: 1.0e-3
+    volume_error_rel: 0.01                 # Proposed, per visible material; calibrate
+  sizing:
+    background: {cells: [24, 24, 30]}
+    max_level: 2
+  resources:                              # Proposed deterministic work/memory limits
+    max_background_cells: 100000
+    max_leaf_cells: 1000000
+    max_tets: 4000000
+    max_steiner_per_cell: 64
+    max_plc_attempts_per_cell: 3
+    max_adaptation_rounds: 6
+    max_quality_passes: 6
+    max_certificate_subtriangles: 1000000
+    memory_limit_mb: 4096
+```
+
+`background:auto`、`max_level:auto` 随 LS-5 实现；新策略下 `auto_level_cap` 建议 2。先固定背景测试 0/1/2，再开放自动组合。每个字段须有单位、默认、非法值、互斥/依赖关系；新配置 typo 必须报错。`1e-3D` 和 1% 体积误差是**待校准初值**；LS-0 增加 `tolerance_frac = 1e-3 / 2.5e-3 / 5e-3` 的误差–成本表，选符合“大致曲面”要求的预设，而不是沿用过严阈值。小实体还需相对自身尺度的局部约束，不能被大域的容差吞没。全局认证/适应计数在整个 run 内累计，不能每次重试清零；每胞限制须说明父子胞 lineage 下如何累计。
+
+报告至少包含：
+
+- 输入/参考/有效曲面的 hash、patch/feature 来源关系、条件化改动、容差分配及已使用量。
+- 每级 counts、实际最小边长、触发细化的原因直方图；被 cap 限制的请求及局部见证。
+- 曲线覆盖的长度区间/缺口、角点偏差与邻接；双向几何误差的上下界及 unknown 数；每材料体积误差。
+- 原始 P3 指标与新 profile 指标并列，明确 profile、目标几何及验证器版本；不比较两个不同合同的 PASS 数量。
+- 阶段时间/累计重建次数、进程峰值内存、各阶段存活数据、最终 tets/nodes、局部 PLC 分支、缓存命中、CPU/GPU 实际后端。
+- `complete` 必须由交付文件的验收决定；程序退出 0 或写出了 VTU 不能等价于任务完成。未达标文件只作明确标识的 diagnostic artifact。
+
+## 5. FEniCS 可以借鉴什么
+
+已检索并读取官方 DOLFINx/Basix/FFCx 文档；以 **DOLFINx 0.11.0** 固定版本为主要依据。详细出处及限制见 [FEniCS 调研](reports/低阶%20SAMR%20增量方案.md)。
+
+| 可借鉴做法 | 本项目的落点 | 边界 |
+|---|---|---|
+| Topology 与 Geometry/coordinate map 分开 | `FeatureGraph/PatchAtlas`、有效曲面、体网格及来源映射分开；移动几何后只失效相关缓存 | 提高解空间阶数不会让当前 C3D4 的平面面片自动变曲面 |
+| MeshTags、EntityMap、parent cell/facet | 将角/边/面/体身份及细化来源作为一等数据；S9、导出后仍能验锋利特征 | 单值 MeshTags 不能直接替代本项目多组件集合；需要字典键/旁表且不能丢 side orientation |
+| Marker + skeleton closure 的局部细化 | 将“哪里误差超限”与“如何共形传播”分开，输出父子 lineage | DOLFINx 的 Plaza 细化不是任意 STL 特征恢复算法；本项目继续使用强 2:1 octree 和 J1 |
+| 显式拓扑邻接与两阶段空间查询 | 有序 CSR/面邻接复用；AABB 候选后执行本项目可靠几何判定 | 不能把包围盒碰撞当曲面相交或材料内外；过大 padding 会毁掉查询复杂度 |
+| `pack_constants/pack_coefficients` 复用不变数据 | 已有 S6 memo 等继续复用；为有效曲面、S9 star 查询建立有版本的 prepared 数据 | 只是预处理复用的设计借鉴，不移植 FEM assembly 的算法到切割 |
+| FFCx/Basix 的 reference entity、orientation、专用 kernel | 共形表/排列和 patch 引用一次准备，热循环只处理局部结构 | 不引入 UFL/JIT 来执行不规则 PLC；不套用 FEM 浮点归约替代 exact predicate |
+| strong/weak scaling + 分阶段基准 | 固定同一输入和几何合同测扩展率；将 setup、meshing、verify、I/O 分开 | MPI/PETSc 求解器速度不等于本 mesher 速度；先完成单机 Rayon 与内存工作 |
+
+高阶几何是后续独立路线：要增加坐标节点、Jacobian 全单元检查、高阶导出及求解器兼容性，不能作为本次低 SAMR 的前提。Gmsh 负责官方 demo 中的网格生成；本方案的受约束 QEM/曲面误差认证是我们的算法组合，不归功于 FEniCS。
+
+## 6. 性能计划：先少做，再复用，再并行
+
+### 6.1 基准先成立
+
+沿用 `run_acceptance.py`、`perf_envelope.py`，扩展而非再建一个互不兼容的 harness。
+
+- release 二进制先构建一次，记录 commit/dirty/features/rustc、CPU/内存/GPU、配置和输入 hash。测试期间不得并行编译或跑其他矩阵。
+- 同一 config、同一背景、同一 profile 在 1/2/4/8 workers（不超过可用物理预算）分别运行；`--jobs 1`，验证/渲染不得与下一案例计时重叠。
+- 一次 first-process 结果单列；一次 warm-up 后至少五次计时，交错 A/B 顺序，报告原始值、median、范围/IQR。操作系统 page cache 没受控时只能称 first-run/warm，不能声称真正 cold-cache。
+- 核心时间、含验证/I/O 的端到端时间分别报告；生产 timing 关闭 `RUSTMSPT_PLC_DIAG` 等重诊断，另做相同诊断条件的可复现检查。
+- `perf_envelope.py` 当前取的是 **stage 边界采样 RSS 的最大值**，不保证捕获阶段内部峰值；补 `/usr/bin/time -v` 或子进程 VmHWM，阶段 RSS 保留但不能冒充阶段峰值。
+- 指标：最终与峰值 tets/nodes、lattice faces、cut cells/PLC attempts、candidate pair 数、exact escalation、每次 K1 的增量和重建次数、分阶段耗时、live/peak bytes、实际 worker 数。只报 tets/s 会掩盖几何难度，必须带分支工作量。
+
+两条独立比较线：**固定输出的性能优化**要求几何输出一致；**exact vs 新近似 profile**报告误差/特征/质量/单元数/成本的 Pareto 表，不能把更低精度称作同工作量加速。近似模式之间的优化在相同误差合同下比较。
+
+### 6.2 按证据优先的工程任务
+
+1. **少生成约束和单元（LS-2..5）**：减少 `G_eff` 面数、普通光滑区的 PLC 复杂度及无效 K1 重试。全体积均匀加一级理论上约 8 倍胞数，实际自适应不一定 8 倍；记录增长来源，不能直接套倍数。
+2. **控制 S7/S8 的存活数据**：消费式移交、sparse trace、紧凑 incidence/CSR；局部 PLC 临时数据按字节预算分批，不把全部大 `CellResult` 同时留在内存。复用已做的 sparse chords 等优化，先测剩余副本。
+3. **优化 S8 的剩余串行组装**：独立胞计算产生局部 symbolic IDs/有序提案 → 规范 key 去重与 prefix offsets → 按胞序提交。共享面 interning 仍单一权威；不能用 `Mutex<Vec<_>>` 竞争输出顺序。
+4. **S9 局部维护**：复用 `bad_list` 缓存，用受影响 star 更新邻接/质量；先减少全网格 rebuild，再研究冲突图的独立操作批次。独立批次若改变旧贪心序列，即是算法改动，不能宣称字节不变；需单独几何/质量基线和 worker 确定性验收。
+5. **运行期缓存**：已有 S6 跨 pass 缓存保留。新增 cache key 至少含 reference/effective geometry epoch、active-patch/priority、坐标、tolerance policy、拓扑 epoch；输出 ID 的 compact/remap 后重映射或失效。禁止仅按 node index 命中陈旧几何。
+6. **一个 worker/内存预算**：`mesh` 全流程在一个 Rayon pool 中运行；原有 meshgen 未见独立 `cpu_max` 配置，LS-1/7 显式接入。每任务 scratch 随并发数计费，池内不再套池；成本小的循环需粒度阈值。
+7. **GPU 按占比进入**：保留现有 certified S6 parity。只在新 profile 后仍热的候选搜索/批量距离上评估增量，统计传输、认证率、CPU 回退和总时间。GWN 用 signed crossings 替代已在 a8 被证伪，不重试该错误。禁止 CUDA 主路径及未经证书的 f32 决策。
+
+预估内存按 `base geometry + topology + live mesh + caches + worker_scratch + in-flight plans + output staging` 计费，旧/新同时驻留的峰值不能漏掉。估计超过 cap 在分配前拒绝；增长点做 checked arithmetic、fallible reserve 和预算检查。进程 RSS/驱动开销另测，不能声称简单 B/tet 公式就严格控制操作系统峰值。
+
+### 6.3 验收目标，不是预先兑现的速度承诺
+
+- 硬门槛：新低阶策略不超过冻结背景、L cap、显式工作量预算；失败有原因；完整特征和拓扑不交换性能。
+- 同输出优化：新鲜 baseline 上，若耗时/RSS 回归超过 `max(10%, 基线相对噪声阈值)`，做第二轮独立复测并解释；持续超过门槛不得以其他案例的平均提升掩盖。基线高噪声先重建测量环境。
+- 首阶段优化目标：a9/p1 的峰值 RSS 降低 ≥30%，主要 S8/S9 热段降低 ≥20%；数字需 LS-0 后固定基线，**尚无本次测量证明能达到**。
+- 低阶算法目标：普通曲面/锋利边角用例在 L≤2 达到 §7 全部合同，并给出对旧 exact 的单元和时间变化；不用“所有案例都减半”代替验收。
+- 主计划 M-6.8 的端到端吞吐目标和 M-6.5 的预算仍存在；新基准要说明与旧主机/并发/I/O条件的可比性，不把旧目标静默改小。
+
+## 7. 验收矩阵与反例
+
+所有新 profile 的正例都验：正 Jacobian、无 folded-face/重叠、共享面/域盒闭合、正确材料/组件/标签、角点及完整边链、双向误差已认证、体积、FEM 质量、预算、1/8 workers 确定性。全局总量正确不能替代逐组件检查。`V1` 正定向和 `V3.folded_face` 也不能单独排除不相邻单元的空间重叠：变形/重连的局部事务须对外部邻域做碰撞守护，新增非相邻重叠负例验证该路径，最终审计不能只数共享面。
+
+| 用例 | 要揭示的错误 |
+|---|---|
+| a1 球，粗/密两种 STL，同一背景 L=0/1/2 | 复杂度不应线性追逐无意义的输入剖分；允许边界不同，但均过同一误差合同 |
+| a2 立方体 + 非整格平移/一般旋转 | 12 条锐边和 8 个角必须逐项有对应；不能仅轴对齐成功 |
+| a3/a3r 球-立方体相交及优先级 | 交线不移动、不缺段，隐藏面不是漏面；重叠区域材料集合正确 |
+| a4 小嵌套体 + 完全处于单胞内的封闭体 | 不以节点全外为由吃掉小体，不靠全局加密补救 |
+| a6/a7 及 rotated 版本 | 接触图和两壁保持；窄隙不可因全局 Hausdorff 通过而焊接 |
+| a8/a9、p1 | 真正困难的 PLC 与内存峰值；p1 锐楔应给出质量冲突见证，不能抹平它换 PASS |
+| a12、a11 | 域盒共面、非立方拉伸、开放 sheet；共享 face-cache 和 rim 不破坏 |
+| 新尖角/短折线/曲线闭环 | 删除一小段边链、圆化一个角、反转材料扇区，必须触发 feature FAIL |
+| 新“所有采样点都近、三角片内部越界” | §3.3 连续上界能失败；只有旧的七点采样不得误报 PASS |
+| 新近邻孔/薄壁、小孔封闭 | 双向距离可能很小但拓扑改变，必须失败 |
+| budget/UNKNOWN/重复重试 | 不自动加深、不放宽精度、不返回完整成功；不覆盖上一份合格交付 |
+
+质量仍用 owner 的 `min_dihedral >= 10°`、`AR < 10` 及原始 `[V4]` 报告。输入强迫的 <10° 楔角列为 `quality_conflict`，附局部输入角度与元素；D-7 未决定前不自行添加免检 PASS。
+
+视觉验收继续使用 `render_focus.py`：原始/参考、有效面、最终材料边界同相机叠加，放大锐角、交线、薄区；颜色显示距离/实体身份。不得只渲染漂亮的最终网格。
+
+FEM：复用已有 `fem_smoke.py`；增加可选 DOLFINx 0.11.0 读取坐标/连通 + cell/facet tags 的集成检查。P1 patch test/Poisson 证明可求解，不证明界面几何准确；增加具有曲面/材料界面敏感性的解析量或高保真参考解，在固定几何合同下比较误差/DOFs。高对比材料要验界面通量与总量。普通环境未安装 DOLFINx 时明确记录集成检查未执行，不让核心 Rust 测试依赖它。
+
+## 8. 可执行分期与接手边界
+
+每阶段提交前更新主计划对应 M 项、本文件状态、`AGENTS.md`、英文函数/算法/示例文档及中文镜像。新增函数带 `AI-FUNC-SUMMARY` 和索引行；只格式化改动的 Rust 文件。共享 VTU/render 文件在 `main` 先改再 merge；不要碰 `main` 上已有的 tet-repair 用户改动。
+
+| 阶段 | 依赖 | 具体任务/落点（新增文件明确为拟议） | 完成证据 |
+|---|---|---|---|
+| **LS-0 测量与问题定位** | 无 | 核对用户高-SAMR binary/config/log；用现有 harness 固定背景 0/1/2，列 shape/feature/gap/K1/quality 触发源；补峰值与重复测量 | baseline JSON + config/input/build hashes；a1/a2/a3/a4 微集及 a9/p1 大集分开，失败原因不是猜测 |
+| **LS-1 合同与非空验证** | LS-0 | 修改三份 SPEC 的 profile/误差/资源/状态语义；`config/meshgen.rs`、`config/mesh_verify.rs`、`verify.rs`；新增策略只在能力接好后启用 | exact 配置回归；新配置非法值测试；缺特征/错 patch/采样假通过/UNKNOWN 的负例先失败；记录 schema 兼容/版本决定 |
+| **LS-2 有效面与来源图** | LS-1 | 拟议 `meshgen/effective_surface.rs`；复用 `surface/features/arrange/topo`；S2 后接入；patch/link/collision/volume 守护 | a1 面数下降，a2 特征及接触约束不变；不可简化邻域能保守保留；来源链完整 |
+| **LS-3 几何认证** | LS-1，和 LS-2 联调 | 拟议 `meshgen/fidelity.rs`；双向有界查询、certificate 工作预算；S9/final verifier 共用底层计算但 verifier 独立重算 | 内部越界/两壁替代/逐步漂移/证书耗尽等负例；报告可核验误差上界，无 UNKNOWN PASS |
+| **LS-4 粗网格特征恢复** | LS-2/3 | `snap.rs`、`facecache.rs`、`cut/plc_pass.rs`、`cdt.rs`、`cut/assembly.rs`；登记完整胞内特征和共享面提案 | off-grid/旋转 cube、a3/r、单胞内体，L≤2；边链全覆盖且 J1/材料扇区正确；每种失败有最小 dump |
+| **LS-5 bounded sizing/auto** | LS-4 | `sizing.rs`、`lattice.rs`、`pipeline/meshgen.rs`；拟议 `refinement_policy.rs`；请求原因/局部重试/背景冻结 | 固定背景 cap、强平衡、无隐藏背景加密；四种 given/auto 组合；预算与不可满足请求拒绝测试 |
+| **LS-6 质量与全交付验收** | LS-5 | `improve.rs` 对 G_eff 的约束；只有认证完善后才启用 δ_move；补 M-4.3/M-4.9 相关用例而不声称已完成 | §7 正例过完整门槛；困难案例不足被显式列出；原始/有效/输出视觉对照、FEM、exact 回归 |
+| **LS-7 性能工程** | LS-0；可先做同输出优化 | S7/S8 内存存活、S8 有序组装、S9 local-star；harness、单池、cache epoch | §6 固定输出矩阵、1/2/4/8-worker、真实峰值、速度/RSS原始样本；不将改变算法的批次藏成纯优化 |
+| **LS-8 集成与文档收口** | LS-6/7 | 可选 DOLFINx 读取/标签/PDE 实验；示例模板；主计划和进度卡真实更新 | 独立 Coding Agent 能按命令复现；未达标项和 D-7/薄区遗留有归属；无假完成标记 |
+
+LS-2 的候选简化可开发，但 **LS-3 认证通过前不得进入生产交付**。LS-4 遇到 M-2 的真实 PLC 完备性缺口时，补其所属 M 项；无需等待无关 GPU/内聚层全完成才开始普通曲面路径。相反，不能把不支持的薄区选项写成已实现默认。
+
+### 接手第一步的命令模板
+
+下面是现有工具入口，仅建立 baseline，不启用拟议字段。工作目录为 `RustMSPT-meshgen`。选新输出目录，先确认不覆盖已有实验；构建完成后串行执行计时任务。
+
+```bash
+cargo build --release --offline
+
+RAYON_NUM_THREADS=8 RUSTMSPT_ACCEPTANCE_WORK=data/output/low_samr_baseline \
+  python3 data/fixtures/meshgen/acceptance/run_acceptance.py --path gated --jobs 1 a1 a2 a3 a4
+
+python3 data/fixtures/meshgen/acceptance/perf_envelope.py \
+  data/output/low_samr_baseline --json data/output/low_samr_baseline/perf.json
+
+python3 data/fixtures/meshgen/acceptance/check_determinism.py \
+  data/output/low_samr_baseline --path gated a1 a2 a3 a4
+
+cargo test --release --offline --test meshgen_config_tests --test meshgen_sizing_tests \
+  --test meshgen_features_tests --test meshgen_snap_tests --test meshgen_cut_tests --test mesh_verify_tests
+```
+
+已有 runner 生成的是现有各案例 config，**上述命令本身不是 0/1/2 sweep**。LS-0 保留这些 baseline，再复制 config 去掉 `h_*_frac`、固定 `background`，逐个设置 `max_level` 做 sweep；不能同时给 fractions 和 ladder。first-run/warm、真实峰值及生产诊断条件仍按 §6 补齐。
+
+现有 `check_determinism.py` 为跨目录比较会滤掉 ConfigHash/路径行；报告应称“排除命名元数据后的相同”。新的严格 gate 在同一路径依次运行、归档结果再 byte-compare，不应靠无限扩大的忽略字段表维持绿色。
+
+每个小改动先运行对应 Rust suites 和微集；阶段边界再跑完整 acceptance/reference、确定性、FEM/视觉。`full.sh` 在本次 checkout 未发现，不能把历史临时脚本当唯一复现入口。
+
+## 9. 完成定义与优先级
+
+**立即优先：LS-0 → LS-1 → LS-2/3 → LS-4 → LS-5；LS-7 的同输出优化从 LS-0 后穿插。**
+
+本增量算法只有在普通曲面和锋利特征正例以固定背景、L≤2、有限资源满足完整合同，并且困难/不可满足案例有准确失败报告后，才可声明低阶 profile 可交付。FEniCS 集成通过不能替代几何验收，几何 PASS 也不能替代性能测量。
+
+后续 Agent 每次结尾报告：完成了哪项及证据、下一项具体动作、已提交/已验证/受阻状态、需要 owner 的决定。D-7 等既有未决决策单独列出；不要为了“全部绿色”默认允许抹角、丢薄片或豁免质量。

@@ -63,7 +63,9 @@ three corners, the cut nodes and trace points on it, and the chords that must be
    table's answer is checked against an interior sample of each child; a disagreement (a convex
    edge the plane chamfers) escalates the cell.
 2. **§7.4, the local PLC mesher**, for every cell the table cannot express (two components, a
-   multiply-crossed edge, a crease, a trace that changed one of its faces). The cell's boundary is
+   multiply-crossed edge, a crease, a trace that changed one of its faces, or an input vertex - a
+   corner, a crease point - strictly inside it, which no face trace reveals and §6's plane would cut
+   off; `cell_holds_input_vertex`, plan LS-4). The cell's boundary is
    the four face triangulations above, frozen. Its constraints are the surface polygons clipped to
    the tet (`fragment_facets_in_cell`), with their rim vertices adopted from what the faces and edges
    already decided. `constrained_tets` builds a Delaunay tetrahedralisation of the boundary and

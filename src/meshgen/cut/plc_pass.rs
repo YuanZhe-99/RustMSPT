@@ -265,7 +265,21 @@ pub(super) fn plc_pass(
     // augmented face made the offer depend on accidents of the input file: an STL rectangle's
     // diagonal pierced a lattice face and pulled its cells in, and merging coplanar facets
     // (M-5.2) took that away and sent 15 of a3's cells back to §7.6, 11 of them to its fan.
-    let escalates = |index: usize| per_cell[index].escalation.is_some();
+    // **A cell holding an input vertex strictly inside it is offered too** (plan LS-4, LS-0's
+    // a2 witness). A corner or a crease point inside a cell leaves no trace on any of its faces
+    // that §5.2 cannot express - the crease pierces a face at a node the face already carries -
+    // so nothing pulled such a cell in, and §6's table cut it with one plane through its three
+    // crossings, chamfering the corner away (a2 at background 12, level 1: the cube's corner
+    // (0.7683)^3 inside lattice cell 30830). §7.4 clips the surface to the cell and keeps the
+    // vertex. "Strictly" is `weld` from every face plane: a vertex nearer a face is on it, and
+    // that face's own trace carries it.
+    let holds_vertex: Vec<bool> = lattice
+        .tets
+        .par_iter()
+        .map(|tet| cell_holds_input_vertex(tet, &mesh.nodes, classifier, all_components, options.eps))
+        .collect();
+    let escalates =
+        |index: usize| per_cell[index].escalation.is_some() || holds_vertex[index];
     let offered = |index: usize, tet: &[u32; 4]| has_augmented_face(tet) || escalates(index);
     let cell_boundary = |tet: &[u32; 4], force: bool| -> Option<Vec<[u32; 3]>> {
         // **The un-augmented faces come from `face_states`, the very function §6 and §7.6 use.**
@@ -1836,4 +1850,57 @@ mod tests {
         let past = Vec3::new(1.5, 0.0, 0.0);
         assert!(trace_point_on_edge(past, face(), 1.0e-6).map(|(s, _)| s) != Some(0));
     }
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Whether a vertex of some component's S8 surface polygons lies strictly inside a lattice
+//   cell - at least `weld` from each of its four face planes.
+// Inputs: the cell's four node ids, the node positions, the classifier (polygons and their grid),
+//   every component, the weld tolerance.
+// Returns: true when such a vertex exists.
+// Side effects: None.
+// Notes: A vertex within `weld` of a face is that face's business (its trace carries it). A
+//   degenerate cell answers false.
+fn cell_holds_input_vertex(
+    tet: &[u32; 4],
+    nodes: &[Vec3],
+    classifier: &PointClassifier,
+    all_components: &[i32],
+    weld: f64,
+) -> bool {
+    let c = [
+        nodes[tet[0] as usize],
+        nodes[tet[1] as usize],
+        nodes[tet[2] as usize],
+        nodes[tet[3] as usize],
+    ];
+    let mut lo = c[0];
+    let mut hi = c[0];
+    for p in &c[1..] {
+        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    // Each face plane, with its normal pointing at the opposite corner.
+    let mut planes: [(Vec3, f64); 4] = [(Vec3::new(0.0, 0.0, 0.0), 0.0); 4];
+    for (k, plane) in planes.iter_mut().enumerate() {
+        let f: Vec<Vec3> = (0..4).filter(|i| *i != k).map(|i| c[i]).collect();
+        let n = f[1].sub(f[0]).cross(f[2].sub(f[0]));
+        let len = n.dot(n).sqrt();
+        if !(len > 0.0) {
+            return false;
+        }
+        let mut n = Vec3::new(n.x / len, n.y / len, n.z / len);
+        if n.dot(c[k].sub(f[0])) < 0.0 {
+            n = Vec3::new(-n.x, -n.y, -n.z);
+        }
+        *plane = (n, n.dot(f[0]));
+    }
+    all_components.iter().any(|component| {
+        classifier.polygons_near(*component, lo, hi).iter().any(|polygon| {
+            polygon.iter().any(|v| {
+                v.x > lo.x && v.y > lo.y && v.z > lo.z && v.x < hi.x && v.y < hi.y && v.z < hi.z
+                    && planes.iter().all(|(n, d)| n.dot(*v) - d > weld)
+            })
+        })
+    })
 }

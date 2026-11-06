@@ -146,9 +146,7 @@ CONFIG = """meshgen:
     min: [{dmin}]
     max: [{dmax}]
   sizing:
-    h_max_frac: {h_max_frac}
-    h_min_frac: {h_min_frac}
-    chord_error_frac: 0.2
+{resolution}    chord_error_frac: 0.2
     feature_angle_deg: 45.0
     grading: 2.0
     gap_cells: 4.0
@@ -189,6 +187,33 @@ def kind_of(entry):
     return entry[2] if isinstance(entry, tuple) and len(entry) > 2 else None
 
 
+def resolution_lines(overrides):
+    """The sizing block's resolution: the two fractions, or - when the case carries a
+    `ladder` override (`--ladder`, plan LS-0) - a fixed background and a maximum level.
+    The two forms are mutually exclusive in the config, so the fractions are dropped."""
+    if "ladder" in overrides:
+        cells, level = overrides["ladder"]
+        return f"    background: {{cells: {cells}}}\n    max_level: {level}\n"
+    return (
+        f"    h_max_frac: {overrides.get('h_max_frac', 0.05)}\n"
+        f"    h_min_frac: {overrides.get('h_min_frac', 0.012)}\n"
+    )
+
+
+def ladder_cases(cases, spec):
+    """Expand `--ladder CELLS:L0,L1,...` into one case per level, named `<case>_bg<CELLS>L<L>`.
+    CELLS counts cells along the longest axis; each level keeps that background and changes only
+    the depth below it, so the sweep never moves refinement into a denser background."""
+    cells, levels = spec.split(":")
+    out = []
+    for case, stls, overrides in cases:
+        for level in levels.split(","):
+            o = {k: v for k, v in overrides.items() if k not in ("h_max_frac", "h_min_frac")}
+            o["ladder"] = (int(cells), int(level))
+            out.append((f"{case}_bg{cells}L{level}", stls, o))
+    return out
+
+
 def write_config(case, stls, overrides):
     lines = []
     for entry in stls:
@@ -204,8 +229,7 @@ def write_config(case, stls, overrides):
         inputs=inputs,
         dmin=", ".join(repr(float(x)) for x in dmin),
         dmax=", ".join(repr(float(x)) for x in dmax),
-        h_max_frac=overrides.get("h_max_frac", 0.05),
-        h_min_frac=overrides.get("h_min_frac", 0.012),
+        resolution=resolution_lines(overrides),
         repair=overrides.get("repair", "conservative"),
         out=os.path.join(WORK, case + ".vtu"),
     )
@@ -487,6 +511,12 @@ def main():
         jobs = max(1, int(argv[at + 1]))
         del argv[at : at + 2]
         cases = [c for c in CASES if not argv or c[0] in argv]
+
+    if "--ladder" in argv:
+        at = argv.index("--ladder")
+        spec = argv[at + 1]
+        del argv[at : at + 2]
+        cases = ladder_cases([c for c in CASES if not argv or c[0] in argv], spec)
 
     def finish(case, pending):
         r = pending() if callable(pending) else pending
