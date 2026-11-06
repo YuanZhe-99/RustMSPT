@@ -6070,7 +6070,7 @@ fn check_v13(
     if envelope {
         let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
         check_envelope(view, &boundary, surfaces, &per_component, delta, &mut s, cap);
-        check_effective(view, &boundary, effective, &mut s, cap);
+        check_effective(view, &boundary, owners, effective, &mut s, cap);
     }
     export.extend(boundary.iter().map(|f| FaceFidelity {
         nodes: f.nodes,
@@ -6095,7 +6095,7 @@ fn check_v13(
 //   `G_eff` (numerics §6A `δ_move = 0`) and S8 cuts facets coplanar within the quantum as one plane
 //   (a1: 55 faces bent across such a crease by up to that width while every corner was 7e-9 from
 //   it), so a face farther off is evidence S3-S9 meshed something else.
-fn check_effective(view: &MeshView, boundary: &[BoundaryFace], effective: Option<&EffectiveInput>, s: &mut VerifySection, cap: usize) {
+fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<[i64; 3], Vec<usize>>, effective: Option<&EffectiveInput>, s: &mut VerifySection, cap: usize) {
     use crate::meshgen::effective_surface::{certify_triangle, Certificate};
     use rayon::prelude::*;
     let named: Vec<u8> = match view.doc.field_data.iter().find(|a| a.name == "EffectiveSurfaceSha256").map(|a| &a.data) {
@@ -6112,9 +6112,14 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], effective: Option
         return;
     }
     let index = TriIndex::build(eff.tris.clone());
-    // The stamped weld quantum (invariant M1): S8 cuts effective facets coplanar within it as one
-    // plane, so a face may bend across such a crease by that much. Unstated, 1e-6 of the diagonal.
-    let tol = field_f64(view.doc, "EffectiveWeld").first().copied().filter(|w| *w > 0.0).unwrap_or(1e-6 * view.diag);
+    // Twice the stamped weld quantum q (invariant M1), derived from how S8 builds its facets:
+    // `merge_coplanar_convex` absorbs a triangle into a facet when its new vertex lies within q of
+    // the seed triangle's plane, so every facet vertex and every member triangle lie within q of
+    // that plane, and a triangle the kernel fans across the facet's vertices lies within 2q of the
+    // member triangles it spans. Measured: a1's 19 faces bent past q all came from §7.4-meshed
+    // (17) and facet-split-fan (2) cells, every corner within 3e-9 of G_eff. Unstated, 1e-6 of
+    // the diagonal.
+    let tol = field_f64(view.doc, "EffectiveWeld").first().copied().filter(|w| *w > 0.0).map(|q| 2.0 * q).unwrap_or(1e-6 * view.diag);
     s.metric("effective_tolerance", tol);
     let pad = Vec3::new(tol, tol, tol);
     let pts = &view.doc.points;
@@ -6151,6 +6156,26 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], effective: Option
         })
         .fold(0.0f64, f64::max);
     s.metric("effective_off_sag_max", sag);
+    // Which S8 path made the faces that are off it (`plc_path` of the tets owning them), so a FAIL
+    // names the stage to look at.
+    if let Some(path) = cell_i64(view.doc, "plc_path") {
+        let mut by_path: BTreeMap<i64, usize> = BTreeMap::new();
+        for (f, a) in boundary.iter().zip(&answers) {
+            if *a == Certificate::Accept {
+                continue;
+            }
+            let key = face_key(f.nodes[0] as i64, f.nodes[1] as i64, f.nodes[2] as i64);
+            let mut paths: Vec<i64> = owners.get(&key).map(|v| v.iter().filter_map(|c| path.get(*c).copied()).collect()).unwrap_or_default();
+            paths.sort_unstable();
+            paths.dedup();
+            for p in paths {
+                *by_path.entry(p).or_default() += 1;
+            }
+        }
+        for (p, n) in by_path {
+            s.metric(&format!("effective_off_plc_path_{p}"), n as f64);
+        }
+    }
     for (f, a) in boundary.iter().zip(&answers) {
         if *a != Certificate::Accept {
             let mut item = VerifyItem::bare(Severity::Fail, "V13.effective_off_face", format!("a material-boundary face of component {} is not on the effective surface", f.component + 1));
