@@ -6110,6 +6110,27 @@ fn containment(
                     })
                 })
                 .count();
+            // Print-only: every sample no mesh boundary face covers, with the material the
+            // component's own winding number puts on either side of it (`RUSTMSPT_V13_DIAG`).
+            if missed > 0 && std::env::var_os("RUSTMSPT_V13_DIAG").is_some() {
+                for p in &samples {
+                    let hit = candidates.iter().any(|f| {
+                        let tol = frac * longest_edge(*f);
+                        point_triangle_dist2(*p, f[0], f[1], f[2]) <= tol * tol
+                    });
+                    if !hit {
+                        eprintln!(
+                            "[V13-MISS] component {x} at {:.17e} {:.17e} {:.17e} material +n {} -n {} coplanar candidates {}",
+                            p.x,
+                            p.y,
+                            p.z,
+                            per_component[*x].contains(p.add(step)),
+                            per_component[*x].contains(p.sub(step)),
+                            candidates.len()
+                        );
+                    }
+                }
+            }
             Ok((missed as f64 / samples.len() as f64, visible))
         })
         .collect();
