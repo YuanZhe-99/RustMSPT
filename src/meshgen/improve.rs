@@ -1853,18 +1853,6 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
         _ => Vec::new(),
     };
     let old_keys = i32_cells_from(&doc.cell_data, "face_tag_key");
-    // New tet index per kept tet cell (tets stay first, in order).
-    let mut tet_of_face: BTreeMap<[u32; 3], Vec<u32>> = BTreeMap::new();
-    let mut new_tet = 0u32;
-    for (slot, entry) in entries.iter().enumerate() {
-        if types[slot] == VTK_TETRA {
-            let t: Vec<u32> = entry.0.iter().map(|x| remap[*x as usize]).collect();
-            for f in TET_FACES {
-                tet_of_face.entry(sorted3([t[f[0]], t[f[1]], t[f[2]]])).or_default().push(new_tet);
-            }
-            new_tet += 1;
-        }
-    }
     let tets_new: Vec<[u32; 4]> = entries
         .iter()
         .enumerate()
@@ -1874,6 +1862,20 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
             [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize], remap[t[3] as usize]]
         })
         .collect();
+    // Every (face, new tet) pair, built and sorted in parallel (plan LS-7): a face's tets come out
+    // in ascending order exactly as the per-tet BTreeMap pushes gave them, so the side elements are
+    // unchanged - only tagged faces are ever looked up, and the map cost a9 seconds.
+    let mut face_tets: Vec<([u32; 3], u32)> = tets_new
+        .par_iter()
+        .enumerate()
+        .flat_map_iter(|(i, t)| TET_FACES.iter().map(move |f| (sorted3([t[f[0]], t[f[1]], t[f[2]]]), i as u32)))
+        .collect();
+    face_tets.par_sort_unstable();
+    let owners_of = |key: [u32; 3]| -> &[([u32; 3], u32)] {
+        let lo = face_tets.partition_point(|p| p.0 < key);
+        let hi = face_tets.partition_point(|p| p.0 <= key);
+        &face_tets[lo..hi]
+    };
     let mut tag_offsets = Vec::new();
     let mut tag_components = Vec::new();
     let mut tag_orientation = Vec::new();
@@ -1897,7 +1899,7 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
             connectivity[start..offsets[slot] as usize].iter().map(|x| *x as u32).collect()
         };
         let [a, b, c] = [f[0], f[1], f[2]].map(|x| points[x as usize]);
-        let owners = tet_of_face.get(&sorted3([f[0], f[1], f[2]])).cloned().unwrap_or_default();
+        let owners: Vec<u32> = owners_of(sorted3([f[0], f[1], f[2]])).iter().map(|p| p.1).collect();
         let mut plus = -1i32;
         let mut minus = -1i32;
         for t in owners {
