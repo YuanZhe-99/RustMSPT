@@ -4182,6 +4182,13 @@ fn check_v5(
         v5_clock = std::time::Instant::now();
     }
     let mut worst_misattributed: Vec<(f64, Vec3, i32)> = Vec::new();
+    // Contracts §5.1: under the feature-envelope profile the mesh's boundary may lie anywhere within
+    // the stamped bound of the input, so a cell whose centroid is that close to the input surface
+    // has no side to be wrong about; only one farther in or out is a labelling error.
+    let envelope_band = (field_i64(view.doc, "FidelityProfile").first() == Some(&1))
+        .then(|| field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0))
+        .filter(|d| *d > 0.0);
+    let mut within_envelope = 0usize;
     for (index, component) in surfaces.iter().enumerate() {
         if !component.closed {
             continue;
@@ -4204,6 +4211,12 @@ fn check_v5(
             let p: Vec<Vec3> = n.iter().map(|i| view.doc.points[*i as usize]).collect();
             let centroid = p[0].add(p[1]).add(p[2]).add(p[3]).scale(0.25);
             let inside = centroid_inside[index][slot];
+            if let Some(band) = envelope_band {
+                if named != inside && per_component[index].nearest(centroid).is_some_and(|(d, _)| d <= band) {
+                    within_envelope += 1;
+                    continue;
+                }
+            }
             if named {
                 // Carries the component, centroid strictly outside it: material the mesh added.
                 if !inside {
@@ -4454,6 +4467,9 @@ fn check_v5(
     );
     s.metric("meshed_sum_over_components", meshed.values().sum::<f64>());
     s.metric("interface_nodes", nodes as f64);
+    if envelope_band.is_some() {
+        s.metric("side_ambiguous_within_envelope", within_envelope as f64);
+    }
     s.metric("rel_distance_max", rel_max);
     s.metric("rel_distance_mean", rel_sum / nodes as f64);
     s.metric("abs_distance_max", abs_max);
@@ -4544,7 +4560,24 @@ fn check_v5(
             s.push(item, cap);
         }
     }
-    if rel_max > gates.surface_distance_frac {
+    // Contracts §5.1: under the feature-envelope profile a node's distance is held to the stamped
+    // bound, not to a share of its local edge - a simplified patch is off the input by design.
+    let envelope = field_i64(view.doc, "FidelityProfile").first() == Some(&1);
+    let envelope_delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
+    if envelope {
+        s.metric("envelope_delta", envelope_delta);
+        if !(abs_max <= envelope_delta) {
+            s.push(
+                VerifyItem::bare(
+                    Severity::Warn,
+                    "V5.interface_off_envelope",
+                    format!("an interface node is {abs_max:.3e} from the nearest input surface, past the profile's bound {envelope_delta:.3e}"),
+                ),
+                cap,
+            );
+        }
+    }
+    if !envelope && rel_max > gates.surface_distance_frac {
         worst.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         for (rel, p) in worst.iter() {
             let mut item = VerifyItem::bare(
@@ -4559,7 +4592,7 @@ fn check_v5(
             s.push(item, cap);
         }
     }
-    if over_10_share > 0.05 {
+    if !envelope && over_10_share > 0.05 {
         s.push(
             VerifyItem::bare(
                 Severity::Warn,
