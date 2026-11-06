@@ -171,6 +171,8 @@ a8/p1 在 L≤2 下 on% 下降，是 L 上限对细支杆/细孔偏粗的代价�
 
 **同日，M-2.3 已否定：非星形片直接交给带 Steiner 的约束内核。** 对挖空法填不满的片，以片自身边界作冻结边界、无约束面调用 `constrained_tets_with_steiner`，新点须严格在片内、体积守恒、无胞内悬挂。a9 上调用约 30 次全部被内核拒绝（链多边形无有效三角化 10、凸包边移不掉 7、只有一个四面体带该边 4、无候选边 4、边界节点不在凸包上 3 等），a9/p1 结果与基线逐项相同（整胞扇 24 / 14）。原因：该内核假定冻结边界即凸包（为凸格胞设计），非凸片的边界不是凸包；要用它就得像挖空法那样以外框为凸包、片面作约束面，而 Steiner 步骤会在约束面的边上加点——落在格胞边界上破坏 J1，落在盖面上需兄弟片同步（已试，无效）。补丁存于 `data/output/patches/m23_steiner_piece.patch.txt`。M-2.3 仍需一个能只在片内部加点的约束恢复方法。
 
+**同日，LS-5 验收核对。** “四种 given/auto 组合”已由 `tests/meshgen_config_tests.rs` 覆盖（`auto_is_the_far_field_background_and_two_levels`：auto/auto、给定/auto、auto/给定；给定/给定见 `a_consistent_background_triple_is_realised_exactly` 等），“预算与不可满足请求拒绝”由 LS-1 的 `a_run_over_its_tet_budget_delivers_nothing`、`a_background_over_its_budget_is_refused_before_meshing` 覆盖；固定背景 cap 与强平衡由既有 lattice 测试覆盖。LS-5 余项：按原因记录细化请求、局部重试、背景冻结后的 `resolution_limited` 状态。
+
 **2026-11-06，LS-8 第一部分：示例与复现说明。** `data/input/meshgen_config.yaml` 与 `mesh_verify_config.yaml` 加入带说明的特征包络档注释行（`fidelity.strategy`、`volume_error_rel`、`effective_surface`、`reference_surface`）；中英 `docs/*/examples/mesh.md` 新增“特征包络档”一节：配置、a1 的实际日志行（1,280 → 752 面、34,336 四面体，精确档 36,830）、验证配置、`[V13]`/`[V5]` 的读法、`run_acceptance.py --envelope`，以及已知未解决项（p1 悬挂节点、a9/a12 `[V6]`）。LS-3 余项：冻结 G_ref（目前反向参照为用户输入 STL，无条件化改动时二者相同）；部分可见输入面的证书（对裁剪后的可见部分）。未做：接入 S2 之后（需要 S3–S9 全部读同一 G_eff）、接触面联合重剖、间隙约束 δ_patch ≤ 0.1·间隙下界、来源映射写入快照与 mesh-verify 独立复核。
 
 **owner 澄清（2026-11-05）：没有“高 SAMR”的运行记录；所指是单元密度高——可能级数不高，但自动尺寸很密。** LS-0 因此不再等外部 config。现有数据已经说明密度来自哪里：现有矩阵用 `h_*_frac` 推出背景，再叠加尺寸源；级数本身不是主要成本。
