@@ -6295,7 +6295,9 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<
 //   (convex-corner bound, centroid reject, longest-edge split, budget 4,096). Rejected or UNKNOWN
 //   faces FAIL: UNKNOWN is never a pass. An input triangle crossing the domain box is clipped to
 //   it (a convex part, `clip_to_box`) and its pieces are certified; one partly inside a body of
-//   higher precedence has a non-convex visible part this test cannot clip, so it is counted
+//   higher precedence, or partly buried in its own component's union (material on both sides by
+//   its winding - a self-intersecting strut lattice), has a non-convex visible part this test
+//   cannot clip, so it is counted
 //   (`envelope_inputs_unchecked`) and keeps the section from passing (WARN) rather than being
 //   skipped silently.
 fn check_envelope(
@@ -6337,6 +6339,21 @@ fn check_envelope(
             list.push(tri_of(f.nodes));
         }
     }
+    // The tagged interface faces cover the input too, as they do for the exact containment test: a
+    // face where two equal bodies coincide (a16) or a sheet lies inside a body (a14b) is declared,
+    // not a material step, and is still the input's surface in the mesh. A tagged face counts for
+    // every component, since the reverse test only asks that the input is near some mesh face.
+    let tagged: Vec<[Vec3; 3]> = view
+        .faces
+        .iter()
+        .map(|&c| {
+            let n = view.doc.cell(c);
+            [pts[n[0] as usize], pts[n[1] as usize], pts[n[2] as usize]]
+        })
+        .collect();
+    for list in by_component.iter_mut() {
+        list.extend(tagged.iter().copied());
+    }
     let boundary_index: Vec<TriIndex> = by_component.into_iter().map(TriIndex::build).collect();
     let domain = view.domain;
     let tol = 1e-9 * view.diag;
@@ -6375,6 +6392,28 @@ fn check_envelope(
                 // Partly inside a body of higher precedence: the visible part is not a convex clip,
                 // so it stays counted and keeps the section from passing.
                 return if samples.iter().all(|p| hidden(p)) { 4 } else { 3 };
+            }
+            // Buried in its own component's union (material on both sides by its own winding,
+            // samples pulled a millionth toward the centre as the exact test does): no boundary
+            // should cover it (a8's struts pass through each other). Wholly buried is not
+            // expected; partly buried has a non-convex visible part and stays counted.
+            let normal = t[1].sub(t[0]).cross(t[2].sub(t[0]));
+            let length = normal.dot(normal).sqrt();
+            if length > 0.0 {
+                let step = normal.scale(1.0e-6 * view.diag / length);
+                let buried: Vec<bool> = samples
+                    .iter()
+                    .map(|p| {
+                        let q = p.add(centroid.sub(*p).scale(1.0e-6));
+                        per_component[*x].contains(q.add(step)) && per_component[*x].contains(q.sub(step))
+                    })
+                    .collect();
+                if buried.iter().all(|b| *b) {
+                    return 4;
+                }
+                if buried.iter().any(|b| *b) {
+                    return 3;
+                }
             }
             // Visible but crossing the domain box: certify the part inside it, which is convex.
             let pieces = if visible.iter().all(|v| *v) { vec![*t] } else { clip_to_box(t, domain) };

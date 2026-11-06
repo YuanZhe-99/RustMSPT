@@ -31,6 +31,8 @@ mesher's and the verifier's logs per case, so the two paths no longer overwrite 
 Stage wall times (`RUSTMSPT_TIME_STAGES`) are parsed from the mesher log into a timing table.
 `--focus` renders the input-versus-output comparison (render_focus.py, plan R9) after each case.
 `--curve-cells X` overrides `sizing.curve_cells` (default 1.0 since decision D-14; plan M-4.6's re-measurement).
+`--envelope TOL` runs the experimental feature-envelope profile at TOL of the diagonal (contracts §5.1)
+and verifies against the frozen `<case>_effective.stl` / `<case>_reference.stl` it writes.
 `--diag` sets RUSTMSPT_PLC_DIAG (the S8 census lines; a quarter of S8's time on a8, off by
 default since plan LS-7). `--jobs N` (default 3) is how many cases may be verified and rendered at once while the next
 case meshes; meshing itself stays serial. `--jobs 1` runs everything strictly in sequence.
@@ -54,6 +56,9 @@ WORK = os.environ.get("RUSTMSPT_ACCEPTANCE_WORK", os.path.join(ROOT, "data", "ou
 PATH = "gated"
 DIAG = False
 CURVE_CELLS = 1.0
+# `--envelope TOL`: run the experimental feature-envelope profile (contracts §5.1) at TOL of the
+# diagonal, and verify with the frozen effective and reference surfaces it writes.
+ENVELOPE = None
 BIN = os.environ.get("RUSTMSPT_BIN", os.path.join(ROOT, "target", "release", "rustmspt"))
 
 # (case, input STLs, sizing overrides). A-6's h_max_frac 0.04 is not a taste: the limb
@@ -178,7 +183,7 @@ CONFIG = """meshgen:
   verify:
     max_ar_warn: 20.0
     min_dihedral_deg: 5.0
-"""
+{fidelity}"""
 
 
 def stl_entry(entry):
@@ -239,6 +244,7 @@ def write_config(case, stls, overrides):
         curve_cells=CURVE_CELLS,
         repair=overrides.get("repair", "conservative"),
         out=os.path.join(WORK, case + ".vtu"),
+        fidelity="" if ENVELOPE is None else "  fidelity: {{ mode: exact, tolerance_frac: {}, strategy: feature_envelope }}\n".format(ENVELOPE),
     )
     path = os.path.join(WORK, case + ".yaml")
     with open(path, "w") as f:
@@ -375,6 +381,9 @@ def verify_case(case, stls, env, wall, stages, contract, delivered):
             else:
                 f.write("    - {{stl: {}, priority: {}}}\n".format(os.path.join(HERE, stl), priority))
         f.write("  verify:\n    max_ar_warn: 20.0\n    min_dihedral_deg: 5.0\n")
+        if ENVELOPE is not None:
+            f.write("  effective_surface: {}\n".format(os.path.join(WORK, case + "_effective.stl")))
+            f.write("  reference_surface: {}\n".format(os.path.join(WORK, case + "_reference.stl")))
     verify = subprocess.run(
         [BIN, "mesh-verify", "--config", vcfg],
         capture_output=True,
@@ -497,7 +506,11 @@ def main():
         del argv[at : at + 2]
         if PATH != "gated":
             sys.exit(f"--path must be gated (the one S8 path since plan M-3.2), not {PATH}")
-    global DIAG, CURVE_CELLS
+    global DIAG, CURVE_CELLS, ENVELOPE
+    if "--envelope" in argv:
+        at = argv.index("--envelope")
+        ENVELOPE = float(argv[at + 1])
+        del argv[at : at + 2]
     if "--curve-cells" in argv:
         at = argv.index("--curve-cells")
         CURVE_CELLS = float(argv[at + 1])
