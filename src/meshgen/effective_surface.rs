@@ -626,9 +626,37 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
             alive[*f as usize] = false;
         }
         out.vertices[vi] = p;
-        for (f, g) in changed.iter().zip(&new_faces) {
+        // Each new face keeps only the reference faces that can lie within `delta` of it (box
+        // test), and a reference face no new face's box reaches goes to the nearest one - so every
+        // reference face stays tracked by some effective face, and the next collapse around it
+        // certifies it again, while footprints stay local instead of growing with every collapse.
+        let new_boxes: Vec<(Vec3, Vec3)> = new_faces.iter().map(|g| bbox(&g.map(|x| out.vertices[x as usize]))).collect();
+        let gap = |a: &(Vec3, Vec3), b: &(Vec3, Vec3)| {
+            let d = |lo1: f64, hi1: f64, lo2: f64, hi2: f64| (lo2 - hi1).max(lo1 - hi2).max(0.0);
+            norm(Vec3::new(d(a.0.x, a.1.x, b.0.x, b.1.x), d(a.0.y, a.1.y, b.0.y, b.1.y), d(a.0.z, a.1.z, b.0.z, b.1.z)))
+        };
+        let mut local: Vec<Vec<u32>> = vec![Vec::new(); new_faces.len()];
+        for r in &footprint {
+            let rb = bbox(&reference[*r as usize]);
+            let mut placed = false;
+            let mut nearest = (f64::INFINITY, 0usize);
+            for (k, nb) in new_boxes.iter().enumerate() {
+                let d = gap(&rb, nb);
+                if d <= opts.delta {
+                    local[k].push(*r);
+                    placed = true;
+                }
+                if d < nearest.0 {
+                    nearest = (d, k);
+                }
+            }
+            if !placed {
+                local[nearest.1].push(*r);
+            }
+        }
+        for (k, (f, g)) in changed.iter().zip(&new_faces).enumerate() {
             out.faces[*f as usize] = *g;
-            out.sources[*f as usize] = footprint.clone();
+            out.sources[*f as usize] = std::mem::take(&mut local[k]);
             if !vertex_faces[vi].contains(f) {
                 vertex_faces[vi].push(*f);
             }
