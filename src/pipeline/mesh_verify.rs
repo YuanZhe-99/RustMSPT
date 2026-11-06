@@ -3,7 +3,7 @@ use crate::config::mesh_verify::{MeshVerifyConfig, VerifyGateParams};
 use crate::error::{Result, RustMsptError};
 use crate::io::vtu::{load_vtu, save_vtu, VtuEncoding};
 use crate::meshgen::verify::{
-    annotate, report_to_json, report_to_log, verify_with_options, VerifyGates, VerifyOptions,
+    annotate, report_to_json, report_to_log, VerifyGates, VerifyOptions,
     VerifyReport,
 };
 use std::path::Path;
