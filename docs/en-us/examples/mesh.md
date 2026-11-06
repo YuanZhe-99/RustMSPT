@@ -156,6 +156,8 @@ octree it built:
 [mesh] snapshot s04: out/mesh.debug/mesh_s04_sizing.vtu
 ```
 
+Captured before 2026-11-05. Since then the pipeline adds no gap (LFS) sources, so the same run reports `(+0 LFS)` and a coarser field wherever the sources were gaps (owner decision, D-10(a) revised; see `gap_sources` in the reference).
+
 The `constraint bound by` line is the one to read when a mesh comes out finer than
 expected. `C(R)` is a single scalar for the whole model, so exactly one region sets
 the regime thresholds; the line names it, says whether curvature/features or local
