@@ -149,8 +149,10 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     ["参考数据集（2026-10-19 结果，未随本轮重跑）", ["TestCaseIntersect1", "TestCaseIntersect2", "TestCaseIntersect3"]],
     ["自动尺寸（LS-5：background: auto + max_level: auto）", ["a1_bgautoLauto", "a2_bgautoLauto", "a3_bgautoLauto", "a4_bgautoLauto", "a7a_bgautoLauto", "a8_bgautoLauto", "a12_bgautoLauto", "p1_bgautoLauto"]],
     ["低级数扫描（LS-0：背景每轴 12 格 + 最大级数 L）", ["a1_bg12L0", "a2_bg12L0", "a3_bg12L1", "a4_bg12L0", "a7a_bg12L0", "a8_bg12L1"]],
+    ["特征包络档（试验性，LS-2/LS-3：光滑面先在 δ=2.5e-3 内简化）", ["a1_env", "a3_env", "a4_env", "p1_env"]],
   ];
   const DESC = {
+    a1_env: "a1，特征包络档：曲面 1,280→752 面，34,336 四面体（精确档 36,830），[V13] 按误差界通过", a3_env: "a3，特征包络档：曲面 1,700→约 800 面，129,188 四面体", a4_env: "a4，特征包络档：球面简化，单元集中在内嵌立方体", p1_env: "p1，特征包络档：曲面 15,412→6,804 面，1,468,384 四面体（精确档 1,558,812），气孔按自身尺寸约束；该档下仍有 1 个悬挂节点待决定修法",
     a1_bgautoLauto: "a1，自动尺寸", a2_bgautoLauto: "a2，自动尺寸", a3_bgautoLauto: "a3，自动尺寸", a4_bgautoLauto: "a4，自动尺寸（矩阵配置 148 万四面体）", a7a_bgautoLauto: "a7a，自动尺寸", a8_bgautoLauto: "a8，自动尺寸", a12_bgautoLauto: "a12，自动尺寸（修复了面三角化死循环）", p1_bgautoLauto: "p1，自动尺寸（矩阵配置 156 万四面体）",
     a1_bg12L0: "a1，背景 12 格，L0", a2_bg12L0: "a2，背景 12 格，L0", a3_bg12L1: "a3，背景 12 格，L1", a4_bg12L0: "a4，背景 12 格，L0（矩阵配置要 148 万四面体）", a7a_bg12L0: "a7a，背景 12 格，L0", a8_bg12L1: "a8，背景 12 格，L1",
     a1: "单个球体", a2: "轴对齐立方体", a3: "球与立方体相交（同优先级）", a4: "球内含立方体",
