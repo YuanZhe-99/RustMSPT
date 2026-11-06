@@ -41,9 +41,9 @@ pub struct EffectiveOptions {
 }
 
 impl Default for EffectiveOptions {
-    // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 4,096 subdivisions, 512-face footprints; returns EffectiveOptions; side effects: none.
+    // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 512 subdivisions, 512-face footprints; returns EffectiveOptions; side effects: none.
     fn default() -> Self {
-        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 4096, max_footprint: 512 }
+        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 512, max_footprint: 512 }
     }
 }
 
@@ -112,20 +112,34 @@ pub fn certify_triangle(t: [Vec3; 3], targets: &[[Vec3; 3]], delta: f64, budget:
     }
     let scale = t.iter().chain(targets.iter().flatten()).map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs())).fold(1.0f64, f64::max);
     let margin = 64.0 * f64::EPSILON * scale;
+    let boxes: Vec<(Vec3, Vec3)> = targets.iter().map(bbox).collect();
+    // Distance from a point to a box: a lower bound on its distance to anything inside.
+    let to_box = |p: Vec3, b: &(Vec3, Vec3)| {
+        let d = |x: f64, lo: f64, hi: f64| if x < lo { lo - x } else if x > hi { x - hi } else { 0.0 };
+        let v = Vec3::new(d(p.x, b.0.x, b.1.x), d(p.y, b.0.y, b.1.y), d(p.z, b.0.z, b.1.z));
+        norm(v)
+    };
     let mut stack: Vec<[Vec3; 3]> = vec![t];
     let mut spent = 0usize;
     while let Some(tri) = stack.pop() {
         // The distance to one convex target is a convex function, so its maximum over a triangle is
         // at a corner: one target within `delta` of all three corners covers the whole triangle.
-        let best = targets
-            .iter()
-            .map(|g| tri.iter().map(|v| point_triangle_distance(*v, g)).fold(0.0f64, f64::max))
-            .fold(f64::INFINITY, f64::min);
-        if best * (1.0 + 1e-12) + margin <= delta {
+        // A target can cover the sub-triangle only if its box is within `delta` of every corner.
+        let covered = targets.iter().zip(&boxes).any(|(g, b)| {
+            tri.iter().all(|v| to_box(*v, b) <= delta)
+                && tri.iter().map(|v| point_triangle_distance(*v, g)).fold(0.0f64, f64::max) * (1.0 + 1e-12) + margin
+                    <= delta
+        });
+        if covered {
             continue;
         }
         let c = tri[0].add(tri[1]).add(tri[2]).scale(1.0 / 3.0);
-        let d = targets.iter().map(|g| point_triangle_distance(c, g)).fold(f64::INFINITY, f64::min);
+        let mut d = f64::INFINITY;
+        for (g, b) in targets.iter().zip(&boxes) {
+            if to_box(c, b) < d {
+                d = d.min(point_triangle_distance(c, g));
+            }
+        }
         let d_lo = d * (1.0 - 1e-12) - margin;
         if d_lo > delta {
             return Certificate::Reject;
@@ -205,6 +219,43 @@ fn triangles_meet(a: [u32; 3], b: [u32; 3], vertices: &[Vec3]) -> bool {
         segment_meets_triangle(vertices[e.0 as usize], vertices[e.1 as usize], tri)
     };
     edges(a).iter().any(|e| check(*e, &tb)) || edges(b).iter().any(|e| check(*e, &ta))
+}
+
+// AI-FUNC-SUMMARY: `triangles_meet` with positions read through a function (a candidate moves one node); returns bool; side effects: none.
+fn triangles_meet_at(a: [u32; 3], b: [u32; 3], at: &dyn Fn(u32) -> Vec3) -> bool {
+    let mut ids: Vec<u32> = a.iter().chain(b.iter()).copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let local: Vec<Vec3> = ids.iter().map(|x| at(*x)).collect();
+    let map = |t: [u32; 3]| t.map(|x| ids.binary_search(&x).unwrap_or(0) as u32);
+    triangles_meet(map(a), map(b), &local)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: The point minimising a plane quadric, when its 3x3 part is well conditioned.
+// Inputs: the quadric's 10 upper-triangular entries.
+// Returns: Some(point), or None when the determinant is tiny against the matrix's scale (a flat or creased neighbourhood, where the optimum is a line or plane).
+// Side effects: None.
+fn quadric_optimum(q: &[f64; 10]) -> Option<Vec3> {
+    let a = [[q[0], q[1], q[2]], [q[1], q[4], q[5]], [q[2], q[5], q[7]]];
+    let b = [-q[3], -q[6], -q[8]];
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let scale = a.iter().flatten().map(|x| x.abs()).fold(0.0f64, f64::max);
+    if !(det.abs() > 1e-9 * scale.powi(3)) {
+        return None;
+    }
+    let solve = |col: usize| {
+        let mut m = a;
+        for r in 0..3 {
+            m[r][col] = b[r];
+        }
+        (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+            / det
+    };
+    let p = Vec3::new(solve(0), solve(1), solve(2));
+    (p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).then_some(p)
 }
 
 // AI-FUNC-SUMMARY: Unit normal of a triangle (zero for a degenerate one); returns Vec3; side effects: none.
@@ -317,7 +368,11 @@ fn bbox(t: &[Vec3; 3]) -> (Vec3, Vec3) {
 //   are skipped by per-vertex stamps. A vertex is free only if every edge around it is shared by
 //   exactly two faces of one label meeting within the feature angle and its faces form a closed fan;
 //   only a free vertex `u` is removed, onto a neighbour `v`, so no locked vertex ever moves and no
-//   locked edge is ever collapsed. `delta <= 0` returns the reference unchanged.
+//   locked edge is ever collapsed. When `v` is free too it is first tried at the quadric optimum
+//   (`quadric_optimum`), then at its own position: collapsing only onto existing vertices cuts a
+//   convex surface inward every time, and on a1's sphere the 1 % volume budget then bound before
+//   the distance did (1,280 -> 874 faces at 1e-2; with the optimum 640, and 936 at 2e-3 where
+//   vertex-only collapses managed none). `delta <= 0` returns the reference unchanged.
 pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &EffectiveOptions) -> EffectiveSurface {
     let n = vertices.len();
     let reference: Vec<[Vec3; 3]> = faces.iter().map(|f| f.map(|x| vertices[x as usize])).collect();
@@ -406,13 +461,29 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
     let neighbours = |v: usize, vf: &Vec<Vec<u32>>, fs: &Vec<[u32; 3]>, alive: &Vec<bool>| -> BTreeSet<u32> {
         vf[v].iter().filter(|f| alive[**f as usize]).flat_map(|f| fs[*f as usize]).filter(|x| *x as usize != v).collect()
     };
+    // Where the surviving end `v` goes: when it is free too, first the quadric optimum (a new
+    // position, so the surface is not only ever cut inward), then its own; a locked `v` stays put.
+    let candidates = |u: usize, v: usize, quadric: &Vec<[f64; 10]>, verts: &Vec<Vec3>, locked: &Vec<bool>| -> Vec<Vec3> {
+        if locked[v] {
+            return vec![verts[v]];
+        }
+        let mut q = quadric[u];
+        for k in 0..10 {
+            q[k] += quadric[v][k];
+        }
+        match quadric_optimum(&q) {
+            Some(p) => vec![p, verts[v]],
+            None => vec![verts[u].add(verts[v]).scale(0.5), verts[v]],
+        }
+    };
     let mut heap: BinaryHeap<Reverse<(OrdF64, u32, u32, u32, u32)>> = BinaryHeap::new();
-    let push = |heap: &mut BinaryHeap<_>, u: u32, v: u32, quadric: &Vec<[f64; 10]>, vertices: &[Vec3], stamp: &Vec<u32>| {
+    let push = |heap: &mut BinaryHeap<_>, u: u32, v: u32, quadric: &Vec<[f64; 10]>, verts: &Vec<Vec3>, stamp: &Vec<u32>, locked: &Vec<bool>| {
         let mut q = quadric[u as usize];
         for k in 0..10 {
             q[k] += quadric[v as usize][k];
         }
-        let cost = quadric_cost(&q, vertices[v as usize]);
+        let p = candidates(u as usize, v as usize, quadric, verts, locked)[0];
+        let cost = quadric_cost(&q, p);
         heap.push(Reverse((OrdF64(cost), u, v, stamp[u as usize], stamp[v as usize])));
     };
     for u in 0..n {
@@ -420,19 +491,19 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
             continue;
         }
         for v in neighbours(u, &vertex_faces, &out.faces, &alive) {
-            push(&mut heap, u as u32, v, &quadric, vertices, &stamp);
+            push(&mut heap, u as u32, v, &quadric, &out.vertices, &stamp, &locked);
         }
     }
     while let Some(Reverse((_, u, v, su, sv))) = heap.pop() {
         let (ui, vi) = (u as usize, v as usize);
-        if stamp[ui] != su || stamp[vi] != sv || locked[ui] {
+        if stamp[ui] != su || stamp[vi] != sv || locked[ui] || vertex_faces[vi].is_empty() {
             continue;
         }
-        let star: Vec<u32> = vertex_faces[ui].iter().copied().filter(|f| alive[*f as usize]).collect();
-        if star.is_empty() {
+        let star_u: Vec<u32> = vertex_faces[ui].iter().copied().filter(|f| alive[*f as usize]).collect();
+        if star_u.is_empty() {
             continue;
         }
-        let (gone, kept): (Vec<u32>, Vec<u32>) = star.iter().partition(|f| out.faces[**f as usize].contains(&v));
+        let gone: Vec<u32> = star_u.iter().copied().filter(|f| out.faces[*f as usize].contains(&v)).collect();
         if gone.len() != 2 {
             out.stats.refused_link += 1;
             continue;
@@ -447,18 +518,11 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
             out.stats.refused_link += 1;
             continue;
         }
-        let new_faces: Vec<[u32; 3]> =
-            kept.iter().map(|f| out.faces[*f as usize].map(|x| if x == u { v } else { x })).collect();
-        let pts = |f: [u32; 3]| f.map(|x| out.vertices[x as usize]);
-        // No flip and no degeneracy.
-        let flipped = kept.iter().zip(&new_faces).any(|(f, g)| {
-            let (a, b) = (unit_normal(pts(out.faces[*f as usize])), unit_normal(pts(*g)));
-            norm(b) == 0.0 || a.dot(b) <= 0.0
-        });
-        if flipped {
-            out.stats.refused_flip += 1;
-            continue;
-        }
+        let mut star: Vec<u32> = star_u.clone();
+        star.extend(vertex_faces[vi].iter().copied().filter(|f| alive[*f as usize]));
+        star.sort_unstable();
+        star.dedup();
+        let changed: Vec<u32> = star.iter().copied().filter(|f| !gone.contains(f)).collect();
         let mut footprint: Vec<u32> = star.iter().flat_map(|f| out.sources[*f as usize].iter().copied()).collect();
         footprint.sort_unstable();
         footprint.dedup();
@@ -466,84 +530,109 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
             out.stats.refused_footprint += 1;
             continue;
         }
-        // Volume of the label, signed and running, against its starting value.
-        let label = out.labels[star[0] as usize];
-        let dv: f64 = new_faces.iter().map(|g| tri_volume(pts(*g))).sum::<f64>()
-            - star.iter().map(|f| tri_volume(pts(out.faces[*f as usize]))).sum::<f64>();
-        let v0 = initial_volume[&label];
-        if v0.abs() > 0.0 && (volume[&label] + dv - v0).abs() > opts.volume_error_rel * v0.abs() {
-            out.stats.refused_volume += 1;
-            continue;
-        }
-        // Intersections with every other effective face near the new ones.
-        let mut hit = false;
-        'faces: for g in &new_faces {
-            let (lo, hi) = bbox(&pts(*g));
-            for other in grid.near(lo, hi) {
-                if !alive[other as usize] || star.contains(&other) {
-                    continue;
-                }
-                if triangles_meet(*g, out.faces[other as usize], &out.vertices) {
-                    hit = true;
-                    break 'faces;
-                }
-            }
-        }
-        if hit {
-            out.stats.refused_intersection += 1;
-            continue;
-        }
-        // Two-sided certificate against the immutable reference.
+        let label = out.labels[star_u[0] as usize];
         let targets: Vec<[Vec3; 3]> = footprint.iter().map(|f| reference[*f as usize]).collect();
-        let mut verdict = Certificate::Accept;
-        for g in &new_faces {
-            let c = certify_triangle(pts(*g), &targets, opts.delta, opts.certificate_budget);
-            if c != Certificate::Accept {
-                verdict = c;
-                break;
+        let mut collar: BTreeSet<u32> = BTreeSet::new();
+        for x in nu.iter().chain(nv.iter()) {
+            for f in &vertex_faces[*x as usize] {
+                if alive[*f as usize] && star.binary_search(f).is_err() {
+                    collar.insert(*f);
+                }
             }
         }
-        if verdict == Certificate::Accept {
-            // The reverse direction: each reference face of the footprint must lie near the new faces
-            // or the unchanged collar around them.
-            let mut collar: BTreeSet<u32> = BTreeSet::new();
-            for x in apexes.iter().chain(nu.iter()) {
-                for f in &vertex_faces[*x as usize] {
-                    if alive[*f as usize] && !star.contains(f) {
-                        collar.insert(*f);
+        let mut committed: Option<(Vec3, Vec<[u32; 3]>, f64)> = None;
+        let mut last_refusal = 0u8;
+        for p in candidates(ui, vi, &quadric, &out.vertices, &locked) {
+            let at = |x: u32| if x == v { p } else { out.vertices[x as usize] };
+            let pts_old = |f: [u32; 3]| f.map(|x| out.vertices[x as usize]);
+            let new_faces: Vec<[u32; 3]> =
+                changed.iter().map(|f| out.faces[*f as usize].map(|x| if x == u { v } else { x })).collect();
+            let pts_new = |g: [u32; 3]| g.map(at);
+            // No flip and no degeneracy.
+            if changed.iter().zip(&new_faces).any(|(f, g)| {
+                let (a, b) = (unit_normal(pts_old(out.faces[*f as usize])), unit_normal(pts_new(*g)));
+                norm(b) == 0.0 || a.dot(b) <= 0.0
+            }) {
+                last_refusal = 1;
+                continue;
+            }
+            // Volume of the label, signed and running, against its starting value.
+            let dv: f64 = new_faces.iter().map(|g| tri_volume(pts_new(*g))).sum::<f64>()
+                - star.iter().map(|f| tri_volume(pts_old(out.faces[*f as usize]))).sum::<f64>();
+            let v0 = initial_volume[&label];
+            if v0.abs() > 0.0 && (volume[&label] + dv - v0).abs() > opts.volume_error_rel * v0.abs() {
+                last_refusal = 2;
+                continue;
+            }
+            // Intersections with every other effective face near the new ones.
+            let mut hit = false;
+            'faces: for g in &new_faces {
+                let (lo, hi) = bbox(&pts_new(*g));
+                for other in grid.near(lo, hi) {
+                    if !alive[other as usize] || star.binary_search(&other).is_ok() {
+                        continue;
+                    }
+                    if triangles_meet_at(*g, out.faces[other as usize], &at) {
+                        hit = true;
+                        break 'faces;
                     }
                 }
             }
-            let mut near: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts(*g)).collect();
-            near.extend(collar.iter().map(|f| pts(out.faces[*f as usize])));
-            for t in &targets {
-                let c = certify_triangle(*t, &near, opts.delta, opts.certificate_budget);
+            if hit {
+                last_refusal = 3;
+                continue;
+            }
+            // Two-sided certificate against the immutable reference.
+            let mut verdict = Certificate::Accept;
+            for g in &new_faces {
+                let c = certify_triangle(pts_new(*g), &targets, opts.delta, opts.certificate_budget);
                 if c != Certificate::Accept {
                     verdict = c;
                     break;
                 }
             }
-        }
-        match verdict {
-            Certificate::Accept => {}
-            Certificate::Reject => {
-                out.stats.refused_certificate += 1;
-                continue;
+            if verdict == Certificate::Accept {
+                let mut near: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts_new(*g)).collect();
+                near.extend(collar.iter().map(|f| pts_new(out.faces[*f as usize])));
+                for t in &targets {
+                    let c = certify_triangle(*t, &near, opts.delta, opts.certificate_budget);
+                    if c != Certificate::Accept {
+                        verdict = c;
+                        break;
+                    }
+                }
             }
-            Certificate::Unknown => {
-                out.stats.refused_unknown += 1;
-                continue;
+            match verdict {
+                Certificate::Accept => {
+                    committed = Some((p, new_faces, dv));
+                    break;
+                }
+                Certificate::Reject => last_refusal = 4,
+                Certificate::Unknown => last_refusal = 5,
             }
         }
+        let Some((p, new_faces, dv)) = committed else {
+            match last_refusal {
+                1 => out.stats.refused_flip += 1,
+                2 => out.stats.refused_volume += 1,
+                3 => out.stats.refused_intersection += 1,
+                5 => out.stats.refused_unknown += 1,
+                _ => out.stats.refused_certificate += 1,
+            }
+            continue;
+        };
         // Commit.
         for f in &gone {
             alive[*f as usize] = false;
         }
-        for (f, g) in kept.iter().zip(&new_faces) {
+        out.vertices[vi] = p;
+        for (f, g) in changed.iter().zip(&new_faces) {
             out.faces[*f as usize] = *g;
             out.sources[*f as usize] = footprint.clone();
-            vertex_faces[vi].push(*f);
-            grid.insert(*f, pts(*g));
+            if !vertex_faces[vi].contains(f) {
+                vertex_faces[vi].push(*f);
+            }
+            grid.insert(*f, g.map(|x| out.vertices[x as usize]));
         }
         vertex_faces[ui].clear();
         *volume.get_mut(&label).unwrap_or(&mut 0.0) += dv;
@@ -553,7 +642,7 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
         }
         out.stats.collapses += 1;
         locked[ui] = true;
-        let touched: BTreeSet<u32> = nu.iter().copied().chain(std::iter::once(v)).collect();
+        let touched: BTreeSet<u32> = nu.iter().chain(nv.iter()).copied().chain(std::iter::once(v)).filter(|x| *x != u).collect();
         for x in &touched {
             stamp[*x as usize] += 1;
         }
@@ -563,7 +652,7 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
                 continue;
             }
             for y in neighbours(xi, &vertex_faces, &out.faces, &alive) {
-                push(&mut heap, *x, y, &quadric, vertices, &stamp);
+                push(&mut heap, *x, y, &quadric, &out.vertices, &stamp, &locked);
             }
         }
     }
@@ -626,14 +715,15 @@ mod tests {
     fn a_sphere_loses_faces_and_stays_within_delta_both_ways() {
         let (v, f) = soup("data/fixtures/meshgen/acceptance/a1_sphere.stl");
         let labels = vec![1u32; f.len()];
-        // At 2e-3 the sphere is already as coarse as the bound allows: removing any vertex moves the
-        // surface by about e^2 / 2R = 2.7e-3, and every candidate is refused by the certificate.
+        // At 2e-3 removing a vertex onto a neighbour moves the surface by about e^2 / 2R = 2.7e-3,
+        // so only collapses to the quadric optimum (between the two ends) can pass.
         let tight = simplify(&v, &f, &labels, &EffectiveOptions { delta: 2e-3, ..Default::default() });
-        assert_eq!(tight.stats.collapses, 0);
-        assert!(tight.stats.refused_certificate > 0);
+        eprintln!("[EFF-TEST] delta 2e-3: {} -> {} {:?}", f.len(), tight.faces.len(), tight.stats);
+        assert!(tight.stats.collapses > 0 && tight.faces.len() < f.len());
         let delta = 1e-2;
         let opts = EffectiveOptions { delta, ..Default::default() };
         let eff = simplify(&v, &f, &labels, &opts);
+        eprintln!("[EFF-TEST] delta 1e-2: {} -> {} {:?}", f.len(), eff.faces.len(), eff.stats);
         // Vertex-subset collapses only cut volume away, so the 1 % volume budget binds first.
         assert!(eff.faces.len() * 4 < f.len() * 3, "{} -> {} {:?}", f.len(), eff.faces.len(), eff.stats);
         assert_eq!(eff.stats.locked_vertices, 0);
