@@ -408,6 +408,21 @@ impl FaceGrid {
         }
     }
 
+    // AI-FUNC-SUMMARY: Unregister a face from every bucket its (old) triangle's box covers; returns nothing; side effects: shrinks the grid.
+    fn remove(&mut self, id: u32, t: [Vec3; 3]) {
+        let (lo, hi) = bbox(&t);
+        let r = self.range(lo, hi);
+        for x in r[0].0..=r[0].1 {
+            for y in r[1].0..=r[1].1 {
+                for z in r[2].0..=r[2].1 {
+                    if let Some(list) = self.buckets.get_mut(&(x, y, z)) {
+                        list.retain(|f| *f != id);
+                    }
+                }
+            }
+        }
+    }
+
     // AI-FUNC-SUMMARY: Faces registered under any bucket a box covers, sorted and unique; returns Vec<u32>; side effects: none.
     fn near(&self, lo: Vec3, hi: Vec3) -> Vec<u32> {
         let r = self.range(lo, hi);
@@ -723,36 +738,6 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 last_refusal = 2;
                 continue;
             }
-            // Intersections with every other effective face near the new ones.
-            let clock = std::time::Instant::now();
-            let mut hit = false;
-            'faces: for g in &new_faces {
-                let (lo, hi) = bbox(&pts_new(*g));
-                for other in grid.near(lo, hi) {
-                    if !alive[other as usize] || star.binary_search(&other).is_ok() {
-                        continue;
-                    }
-                    if triangles_meet_at(*g, out.faces[other as usize], &at) {
-                        if std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() && out.stats.refused_intersection < 3 {
-                            let o = out.faces[other as usize];
-                            let (lg, lo) = (label, out.labels[other as usize]);
-                            eprintln!(
-                                "[EFF-HIT] u {u} v {v} new {g:?} {:?} label {lg} | other {other} {o:?} {:?} label {lo} | shared {}",
-                                g.map(&at),
-                                o.map(&at),
-                                g.iter().filter(|x| o.contains(x)).count()
-                            );
-                        }
-                        hit = true;
-                        break 'faces;
-                    }
-                }
-            }
-            out.stats.seconds[1] += clock.elapsed().as_secs_f64();
-            if hit {
-                last_refusal = 3;
-                continue;
-            }
             let clock = std::time::Instant::now();
             // Two-sided certificate against the immutable reference. A one-point screen first (a
             // centroid farther than the bound from the other side rejects outright), then every
@@ -789,13 +774,50 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             };
             out.stats.seconds[2] += clock.elapsed().as_secs_f64();
             match verdict {
-                Certificate::Accept => {
-                    committed = Some((p, new_faces, dv));
-                    break;
+                Certificate::Accept => {}
+                Certificate::Reject => {
+                    last_refusal = 4;
+                    continue;
                 }
-                Certificate::Reject => last_refusal = 4,
-                Certificate::Unknown => last_refusal = 5,
+                Certificate::Unknown => {
+                    last_refusal = 5;
+                    continue;
+                }
             }
+            // Intersections last: they almost never refuse (p1: 8 of ~60,000 candidates) and cost
+            // the most per candidate, so only a certified candidate pays for them.
+            // Intersections with every other effective face near the new ones.
+            let clock = std::time::Instant::now();
+            let mut hit = false;
+            'faces: for g in &new_faces {
+                let (lo, hi) = bbox(&pts_new(*g));
+                for other in grid.near(lo, hi) {
+                    if !alive[other as usize] || star.binary_search(&other).is_ok() {
+                        continue;
+                    }
+                    if triangles_meet_at(*g, out.faces[other as usize], &at) {
+                        if std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() && out.stats.refused_intersection < 3 {
+                            let o = out.faces[other as usize];
+                            let (lg, lo) = (label, out.labels[other as usize]);
+                            eprintln!(
+                                "[EFF-HIT] u {u} v {v} new {g:?} {:?} label {lg} | other {other} {o:?} {:?} label {lo} | shared {}",
+                                g.map(&at),
+                                o.map(&at),
+                                g.iter().filter(|x| o.contains(x)).count()
+                            );
+                        }
+                        hit = true;
+                        break 'faces;
+                    }
+                }
+            }
+            out.stats.seconds[1] += clock.elapsed().as_secs_f64();
+            if hit {
+                last_refusal = 3;
+                continue;
+            }
+            committed = Some((p, new_faces, dv));
+            break;
         }
         let Some((p, new_faces, dv)) = committed else {
             match last_refusal {
@@ -807,7 +829,11 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             }
             continue;
         };
-        // Commit.
+        // Commit. The grid forgets every face of the star at its old place first, so dead and moved
+        // faces stop costing the broad phase (p1: intersection checks 17.4 s before this).
+        for f in &star {
+            grid.remove(*f, out.faces[*f as usize].map(|x| out.vertices[x as usize]));
+        }
         for f in &gone {
             alive[*f as usize] = false;
         }
