@@ -1834,6 +1834,28 @@ pub fn cut_lattice(
             .collect();
         mesh.rim_curve.retain(|e| !locked.contains(&[e[0].min(e[1]), e[0].max(e[1])]));
     }
+    if !mesh.curves.is_empty() && std::env::var_os("RUSTMSPT_CUT_DIAG").is_some() {
+        // Print-only: every locked curve no mesh edge carries and no lower curve shadows - the
+        // edge-chain residue `[V9] curve_not_carried` counts (plan LS-4).
+        let carried: BTreeSet<u32> = mesh.curve_edges.iter().map(|(curve, _)| *curve).collect();
+        let shadow = curve_shadows(&mesh.curves);
+        for (index, curve) in mesh.curves.iter().enumerate() {
+            let shadowed = shadow[index] >= 0 && carried.contains(&(shadow[index] as u32));
+            if carried.contains(&(index as u32)) || shadowed {
+                continue;
+            }
+            let length: f64 = curve.segments.iter().map(|(a, b)| b.sub(*a).dot(b.sub(*a)).sqrt()).sum();
+            eprintln!(
+                "[CURVE-UNCARRIED] curve {index} kind {} components {:?} segments {} length {:.3e} from {:?} to {:?}",
+                curve.kind,
+                curve.components,
+                curve.segments.len(),
+                length,
+                curve.segments.first().map(|s| s.0),
+                curve.segments.last().map(|s| s.1)
+            );
+        }
+    }
     if !mesh.curves.is_empty() {
         let carried: BTreeSet<u32> = mesh.curve_edges.iter().map(|(curve, _)| *curve).collect();
         println!(
