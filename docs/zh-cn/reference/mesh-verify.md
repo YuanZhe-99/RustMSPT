@@ -161,7 +161,7 @@ cargo run --release -- mesh-verify \
 
 | 脚本 | 回答的问题 |
 |---|---|
-| `run_acceptance.py [--path gated] [--focus] [--diag] [--jobs N] [--ladder CELLS:L0,L1,...]` | 在 S8 路径（自计划 M-3.2 起唯一）上跑十五个算例的矩阵（原有九个、它们的五个旋转版本 `a6a_r` … `a8_r`，以及 `p1`）：P3 表（`cont%`、`cover%`、`on%`）、P2 表、检查状态、各阶段耗时；`--focus` 为每个算例运行 `render_focus.py`。网格生成串行执行；每个算例的 `mesh-verify` 与渲染在最多 `N` 个工作线程上与下一个算例的网格生成重叠（默认 3，`--jobs 1` 完全串行）。`RUSTMSPT_ACCEPTANCE_WORK` 可改工作目录。`--ladder 12:0,1,2`（计划 LS-0）把所选算例的两个分数换成沿最长轴 `CELLS` 格的固定背景，并对每个最大级数各跑一次，命名为 `<case>_bg<CELLS>L<L>`；级数扫描因此不会把细化挪进更密的背景。`--diag` 开启 `RUSTMSPT_PLC_DIAG`（S8 普查日志，仅打印，在 a8 上占 S8 四分之一的时间）；自计划 LS-7 起默认关闭。 |
+| `run_acceptance.py [--path gated] [--focus] [--diag] [--curve-cells X] [--jobs N] [--ladder CELLS:L0,L1,...]` | 在 S8 路径（自计划 M-3.2 起唯一）上跑十五个算例的矩阵（原有九个、它们的五个旋转版本 `a6a_r` … `a8_r`，以及 `p1`）：P3 表（`cont%`、`cover%`、`on%`）、P2 表、检查状态、各阶段耗时；`--focus` 为每个算例运行 `render_focus.py`。网格生成串行执行；每个算例的 `mesh-verify` 与渲染在最多 `N` 个工作线程上与下一个算例的网格生成重叠（默认 3，`--jobs 1` 完全串行）。`RUSTMSPT_ACCEPTANCE_WORK` 可改工作目录。`--ladder 12:0,1,2`（计划 LS-0）把所选算例的两个分数换成沿最长轴 `CELLS` 格的固定背景，并对每个最大级数各跑一次，命名为 `<case>_bg<CELLS>L<L>`；级数扫描因此不会把细化挪进更密的背景。`--diag` 开启 `RUSTMSPT_PLC_DIAG`（S8 普查日志，仅打印，在 a8 上占 S8 四分之一的时间）；自计划 LS-7 起默认关闭。`--curve-cells X` 覆盖 `sizing.curve_cells`（默认 2.0；计划 M-4.6 的重测，决定 D-14）。 |
 | `generate_rotated_cases.py` | 写出 `<name>_r.stl`：a6a、a6b、a7a、a7b、a8 绕过定义域中心的 (1, 2, 3) 轴转 23 度，不缩放，使任何面、棱和接触面都不沿点阵方向。若有部分离开单位定义域则拒绝。 |
 | `p1/` | 一块金属体与其中十个气孔，单位毫米（最大气孔有 0.35 µm 的细颈）；气孔优先级 0 高于金属体的 1，定义域为金属体包围盒外扩 2 %。为此 CASES 条目支持 `(路径, 优先级)` 与 `domain` 覆盖。 |
 | `render_focus.py <work> <case>` | 同一相机下输入 STL 与输出材料边界并排，输出按偏离着色；缺陷聚类、排序并以正视/斜视渲染（R9）。输入包围盒严格位于另一组分包围盒内的组分（金属体中的气孔、球内的立方体）在总览中被挡住，因此每个这样的组分另有自己的输入/输出/叠加两角视图；若有多个，另加一张去掉外部组分的合并视图。 |
