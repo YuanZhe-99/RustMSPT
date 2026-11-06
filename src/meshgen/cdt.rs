@@ -4045,7 +4045,33 @@ pub fn facet_split_fan(
                         area2 > 0.0 && (n.dot(apex.sub(a)) / area2).abs() > tol
                     })
                 };
-                let sees_all_clear = |apex: Vec3| sees_all(&sign_of(apex)) && clear_of(apex);
+                // **Clear of the cell's other pieces too.** Each piece picks its apex alone, and an
+                // apex can land on a sibling's fan face or put one of the sibling's nodes on its own
+                // - a T-junction inside one cell that S8's repair may refuse (p1 under the feature
+                // envelope, cell 668078: apex 322428 on the face (312740, 312743, 322429)). Within
+                // `[V3]`'s own 1e-9 (S8 runs with diagonal 1), so it changes only an apex `[V3]`
+                // would fail.
+                let emitted: Vec<[u32; 4]> = tets.clone();
+                let near = |p: Vec3, t: [Vec3; 3]| {
+                    let q = crate::geometry::closest::closest_on_triangle(&[p.x, p.y, p.z], &[t[0].x, t[0].y, t[0].z], &[t[1].x, t[1].y, t[1].z], &[t[2].x, t[2].y, t[2].z]);
+                    let d = Vec3::new(q[0] - p.x, q[1] - p.y, q[2] - p.z);
+                    d.dot(d) <= 1.0e-18
+                };
+                let conflicts = |apex: Vec3| -> bool {
+                    if emitted.is_empty() {
+                        return false;
+                    }
+                    let mut old_nodes: Vec<u32> = emitted.iter().flatten().copied().collect();
+                    old_nodes.sort_unstable();
+                    old_nodes.dedup();
+                    piece.iter().any(|t| {
+                        [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].iter().any(|e| {
+                            let face = [points[e[0] as usize], points[e[1] as usize], apex];
+                            old_nodes.iter().any(|n| !e.contains(n) && near(points[*n as usize], face))
+                        })
+                    })
+                };
+                let sees_all_clear = |apex: Vec3| sees_all(&sign_of(apex)) && clear_of(apex) && !conflicts(apex);
                 let mut centre = centroid;
                 if !sees_all_clear(centroid) {
                     let mut candidates: Vec<Vec3> = nodes
@@ -4111,7 +4137,7 @@ pub fn facet_split_fan(
                     note_split("a fan tet is degenerate");
                     return None;
                 }
-                if signs.iter().any(|s| *s != signs[0]) || !clear_of(centre) {
+                if signs.iter().any(|s| *s != signs[0]) || !clear_of(centre) || conflicts(centre) {
                     // **A boundary vertex can be the apex** (plan M-2.3): a piece star-shaped from
                     // one of its own vertices is the cone of that vertex over every triangle not
                     // incident to it - no node is added, so J1 cannot notice. Vertices in key order;

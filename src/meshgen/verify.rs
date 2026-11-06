@@ -2962,6 +2962,25 @@ fn check_v12(view: &MeshView, cap: usize, options: &VerifyOptions) -> VerifySect
     s.metric("tets", view.tets.len() as f64);
     s.metric("tagged_faces", view.faces.len() as f64);
     s.metric("curve_cells", view.curves.len() as f64);
+    // Plan LS-5 / contracts §5.1: where invariant K1 asked for refinement the run could not give -
+    // at the size floor, or out of adaptation rounds. Reported with places, never as a pass of
+    // the geometry there: the mesh is delivered with that region known to be under-resolved.
+    let limited = field_i64(view.doc, "ResolutionLimitedCount").first().copied().unwrap_or(0);
+    let exhausted = field_i64(view.doc, "AdaptationRoundsExhaustedCount").first().copied().unwrap_or(0);
+    s.metric("resolution_limited", limited as f64);
+    s.metric("adaptation_rounds_exhausted", exhausted as f64);
+    if limited > 0 || exhausted > 0 {
+        let mut item = VerifyItem::bare(
+            Severity::Info,
+            "V12.resolution_limited",
+            format!("{limited} refinement request(s) at the size floor and {exhausted} still open when the adaptation rounds ran out (resolution_limited)"),
+        );
+        let pts = field_f64(view.doc, "ResolutionLimitedPoints");
+        for p in pts.chunks(3).filter(|c| c.len() == 3) {
+            item.coordinates.push(Vec3::new(p[0], p[1], p[2]));
+        }
+        s.push(item, cap);
+    }
     s.metric("bbox_diagonal", view.diag);
 
     // Where the elements came from (P-1.2, requirement R2). P2 - the fewest elements that

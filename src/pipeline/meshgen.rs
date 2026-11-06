@@ -1072,6 +1072,10 @@ impl MeshGenPipeline {
         let mut k1_extra: Vec<SizingSource> = Vec::new();
         let mut k1_passes = 0usize;
         let k1_max_passes = p.resources.max_adaptation_rounds.map(|n| n as usize).unwrap_or(K1_MAX_PASSES);
+        // Plan LS-5 / contracts §5.1: where invariant K1 asked for refinement it could not get -
+        // at the size floor (`resolution_limited`) or out of rounds - recorded with the mesh.
+        let mut resolution_limited: Vec<Vec3> = Vec::new();
+        let mut rounds_exhausted = 0usize;
         // S6's ray-parity classifier is a function of the surface alone: built once for every K1
         // pass. The cut's classifier (restricted to active faces, coplanar facets merged) is
         // built on the first pass and kept in `final_classifier`.
@@ -1334,8 +1338,12 @@ impl MeshGenPipeline {
             // field already gives there; otherwise the floor is reached and retrying
             // would spin without changing the mesh.
             let mut binding = 0usize;
+            resolution_limited.clear();
             for (point, scale) in &snapped.refine_requests {
                 let want = sizing_options.clamp_h(scale * 0.5);
+                if want >= sizing_lookup.eval(*point) * (1.0 - 1.0e-9) {
+                    resolution_limited.push(*point);
+                }
                 if want < sizing_lookup.eval(*point) * (1.0 - 1.0e-9) {
                     k1_extra.push(SizingSource {
                         point: *point,
@@ -1353,6 +1361,7 @@ impl MeshGenPipeline {
                 );
                 continue;
             }
+            rounds_exhausted = binding;
             if binding > 0 {
                 println!(
                     "[S7/K1] {} escalation(s) still open after {k1_max_passes} pass(es); the cells go to S8 (SPEC §5.1 second clause)",
@@ -1805,6 +1814,24 @@ impl MeshGenPipeline {
         // --- S10/S11: partitions are in the document (`partition_tets`); the export ---
         // The lattice's hull is the domain box (each axis stretched to whole cells, plan M-6.2), so
         // there is nothing to trim: S11 writes the stage-11 document and the INP view of it.
+        doc.field_data.retain(|a| a.name != "ResolutionLimitedCount" && a.name != "ResolutionLimitedPoints" && a.name != "AdaptationRoundsExhaustedCount");
+        if !resolution_limited.is_empty() || rounds_exhausted > 0 {
+            doc.field_data.push(crate::io::vtu::DataArray::scalar("ResolutionLimitedCount", crate::io::vtu::ArrayData::I64(vec![resolution_limited.len() as i64])));
+            doc.field_data.push(crate::io::vtu::DataArray::scalar("AdaptationRoundsExhaustedCount", crate::io::vtu::ArrayData::I64(vec![rounds_exhausted as i64])));
+            let sample: Vec<f64> = resolution_limited
+                .iter()
+                .take(16)
+                .flat_map(|q| {
+                    let w = output_domain_min.add(q.scale(domain_diag));
+                    [w.x, w.y, w.z]
+                })
+                .collect();
+            if !sample.is_empty() {
+                let mut a = crate::io::vtu::DataArray::scalar("ResolutionLimitedPoints", crate::io::vtu::ArrayData::F64(sample));
+                a.components = 3;
+                doc.field_data.push(a);
+            }
+        }
         // Contracts §5.1: a feature-envelope mesh says so, with its bound in model units, so the
         // verifier gates it on the two-sided certificate rather than on exact containment.
         if p.fidelity.strategy.is_some() {
