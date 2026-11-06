@@ -448,3 +448,39 @@ fn a_background_over_its_budget_is_refused_before_meshing() {
     let err = MeshGenPipeline { config: conf }.run().unwrap_err().to_string();
     assert!(err.contains("budget_exceeded") && err.contains("13824"), "{err}");
 }
+
+// --- plan GK-3: the determinism gate inside `cargo test` --------------------------------------
+
+/// R-P2 as a test rather than a matrix script: the same case meshed on two workers and on every
+/// worker (`meshgen.cpu_max`) gives contract documents `[V11]` strict compare finds identical -
+/// every point bit for bit, every cell and array. a3 crosses a cube and a sphere, so S8's
+/// escalated cells (§7.4, the facet-split fan) are on the path, coarse enough to run in seconds.
+/// Two workers rather than one: a different worker count is the property, and one worker took
+/// 25 s of the test's 30.
+#[test]
+fn two_workers_and_many_mesh_identically() {
+    use rustmspt::io::vtu::load_vtu;
+    use rustmspt::meshgen::verify::{compare_report, CompareMode};
+    let temp = tempfile::tempdir().unwrap();
+    let here = std::path::Path::new("data/fixtures/meshgen/acceptance");
+    let run = |cpu: i32| {
+        let out = temp.path().join(format!("a3_{}.vtu", if cpu == 2 { "two" } else { "many" }));
+        let text = format!(
+            "meshgen:\n  inputs:\n    - stl: {}\n    - stl: {}\n  domain: {{ min: [0,0,0], max: [1,1,1] }}\n  cpu_max: {cpu}\n  sizing: {{ h_max_frac: 0.15, h_min_frac: 0.05 }}\n  snapshots: none\n  output: {{ vtu: {} }}\n",
+            here.join("a3_cube.stl").display(),
+            here.join("a3_sphere.stl").display(),
+            out.display(),
+        );
+        let conf: MeshGenConfig = serde_yaml::from_str(&text).unwrap();
+        MeshGenPipeline { config: conf }.run().unwrap();
+        let contract = out.with_file_name(format!("{}_contract.vtu", out.file_stem().unwrap().to_string_lossy()));
+        let mut doc = load_vtu(&contract).unwrap();
+        // The config hash names the run (it covers cpu_max), not the mesh.
+        doc.field_data.retain(|a| a.name != "ConfigHash");
+        doc
+    };
+    let (one, many) = (run(2), run(-1));
+    let report = compare_report(&one, &many, Some(CompareMode::Strict), 64);
+    assert_eq!(report.sections[0].status, rustmspt::meshgen::verify::CheckStatus::Pass, "{:?}", report.sections[0].items);
+    assert!(one.types.iter().filter(|t| **t == rustmspt::io::vtu::VTK_TETRA).count() > 1000);
+}
