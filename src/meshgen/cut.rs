@@ -1810,12 +1810,14 @@ pub fn cut_lattice(
         &priority_of,
         options.eps,
     );
+    s8_lap("interface-derive");
     // Where a sheet may legitimately end: the boundary of a collapsed region (G7-2's
     // own rim) and the arranged rim curves of an open sheet (S2's, which S7 has already
     // snapped nodes onto). Both are "the sheet stops here for a reason".
     let mut terminates_on_rim = rim_boundary_nodes;
     terminates_on_rim.extend(nodes_on_rim(&mesh.nodes, &options.rim_segments, options.eps));
     mesh.rim_curve = collapsed_sheet_rim(&mesh.interfaces, &terminates_on_rim);
+    s8_lap("interface-rim");
     mesh.constraint_kind = snapped.constraint_kind.clone();
     mesh.constraint_kind.resize(mesh.nodes.len(), 0u8);
     mesh.constraint_ref = snapped.constraint_ref.clone();
@@ -1823,6 +1825,7 @@ pub fn cut_lattice(
     mesh.curves = options.locked_curves.clone();
     mesh.curve_edges =
         curve_mesh_edges(&mesh.tets, &mesh.nodes, &mesh.curves, DUPLICATE_NODE_FRAC);
+    s8_lap("interface-curves");
     // An open sheet's rim is both a locked curve (S2's `Rim`) and the boundary `collapsed_sheet_rim`
     // finds, and emitting both wrote the edge twice (`[V1]` duplicate cells on a14b's quad). The
     // locked curve keeps it: it names the curve's components, which `[V9]` reads.
@@ -3470,16 +3473,13 @@ pub fn collapsed_sheet_rim(
 //   `(36380, 36381, 24483)` while the interface list kept the original: four `[V12]` side_elems
 //   failures once S2 stopped moving constructed points off their facets.
 fn refresh_split_interfaces(mesh: &mut CutMesh) {
-    let mut carriers: BTreeMap<[u32; 3], SmallVec<[u32; 2]>> = BTreeMap::new();
-    let mut touching: BTreeMap<u32, SmallVec<[u32; 8]>> = BTreeMap::new();
+    let carriers = FaceOwners::build(&mesh.tets, |_| true);
+    let mut touching: Vec<SmallVec<[u32; 8]>> = vec![SmallVec::new(); mesh.nodes.len()];
     for (at, tet) in mesh.tets.iter().enumerate() {
         for node in tet {
-            touching.entry(*node).or_default().push(at as u32);
-        }
-        for slots in [[0usize, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]] {
-            let mut f = [tet[slots[0]], tet[slots[1]], tet[slots[2]]];
-            f.sort_unstable();
-            carriers.entry(f).or_default().push(at as u32);
+            if let Some(list) = touching.get_mut(*node as usize) {
+                list.push(at as u32);
+            }
         }
     }
     let key = |f: [u32; 3]| {
@@ -3493,7 +3493,7 @@ fn refresh_split_interfaces(mesh: &mut CutMesh) {
             && nodes.iter().all(|n| mesh.tets[elem as usize].contains(n))
     };
     let stale = |face: &InterfaceFace| {
-        !carriers.contains_key(&key(face.nodes))
+        carriers.get(&key(face.nodes)).is_empty()
             || face
                 .side_elems
                 .iter()
@@ -3503,9 +3503,12 @@ fn refresh_split_interfaces(mesh: &mut CutMesh) {
         return;
     }
     let side_elems = |face: [u32; 3], component: i32| -> Option<[i32; 2]> {
-        let owners = carriers.get(&key(face))?;
+        let owners = carriers.get(&key(face));
+        if owners.is_empty() {
+            return None;
+        }
         let (mut inside, mut outside) = (-1i32, -1i32);
-        for at in owners {
+        for (_, at) in owners {
             if mesh.records[*at as usize].side_of(component) == Side::Inside {
                 inside = *at as i32;
             } else {
@@ -3518,7 +3521,7 @@ fn refresh_split_interfaces(mesh: &mut CutMesh) {
     let (mut replaced, mut lost) = (0usize, 0usize);
     let mut resided = 0usize;
     for face in &mesh.interfaces {
-        if carriers.contains_key(&key(face.nodes)) {
+        if !carriers.get(&key(face.nodes)).is_empty() {
             // Present, but the repair may have overwritten a recorded side element in place:
             // `mesh.tets[at] = piece` keeps the index and changes the tet (reference case 2's
             // face (20187, 84324, 106996) named 53053, which no longer holds it).
@@ -3541,7 +3544,7 @@ fn refresh_split_interfaces(mesh: &mut CutMesh) {
         'edges: for slot in 0..3 {
             let (a, b, c) = (n[slot], n[(slot + 1) % 3], n[(slot + 2) % 3]);
             let mut candidates: BTreeSet<u32> = BTreeSet::new();
-            for at in touching.get(&c).map(|v| v.as_slice()).unwrap_or(&[]) {
+            for at in touching.get(c as usize).map(|v| v.as_slice()).unwrap_or(&[]) {
                 let tet = mesh.tets[*at as usize];
                 if tet.contains(&a) || tet.contains(&b) {
                     for x in tet {
@@ -3554,7 +3557,7 @@ fn refresh_split_interfaces(mesh: &mut CutMesh) {
             for q in candidates {
                 let halves = [[a, q, c], [q, b, c]];
                 if face.kind != FACE_TAG_INTERFACE
-                    || !halves.iter().all(|h| carriers.contains_key(&key(*h)))
+                    || !halves.iter().all(|h| !carriers.get(&key(*h)).is_empty())
                 {
                     continue;
                 }
@@ -3599,10 +3602,12 @@ fn derive_interface(
     eps: f64,
 ) -> Vec<InterfaceFace> {
     // node -> the tets touching it, so the search for a triangle's owners is local.
-    let mut touching: BTreeMap<u32, SmallVec<[u32; 8]>> = BTreeMap::new();
+    let mut touching: Vec<SmallVec<[u32; 8]>> = vec![SmallVec::new(); mesh.nodes.len()];
     for (index, tet) in mesh.tets.iter().enumerate() {
         for node in tet {
-            touching.entry(*node).or_default().push(index as u32);
+            if let Some(list) = touching.get_mut(*node as usize) {
+                list.push(index as u32);
+            }
         }
     }
     let mut out = Vec::with_capacity(pending.len());
@@ -3623,7 +3628,7 @@ fn derive_interface(
             && triangle.iter().all(|node| rim_nodes.contains(node));
         let mut inside_elem = -1i32;
         let mut outside_elem = -1i32;
-        let Some(candidates) = touching.get(&triangle[0]) else {
+        let Some(candidates) = touching.get(triangle[0] as usize).filter(|list| !list.is_empty()) else {
             continue;
         };
         for candidate in candidates {
@@ -3710,6 +3715,53 @@ fn derive_interface(
     out
 }
 
+/// Every tet face (nodes ascending) with the tets that carry it, built by a parallel sort of
+/// `(face, tet)` pairs: the faces come out in the order a `BTreeMap` keyed on them iterates, each
+/// face's tets ascending - what the serial map built tet by tet held, at a fraction of the cost
+/// (a9: 7.3 M faces).
+struct FaceOwners {
+    pairs: Vec<([u32; 3], u32)>,
+}
+
+impl FaceOwners {
+    // AI-FUNC-SUMMARY: Collect and sort every tet face `keep` accepts (called with the face as the tet lists it) with its tet; returns FaceOwners; side effects: none.
+    fn build(tets: &[[u32; 4]], keep: impl Fn(&[u32; 3]) -> bool + Sync + Send) -> Self {
+        let keep = &keep;
+        const SLOTS: [[usize; 3]; 4] = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
+        let mut pairs: Vec<([u32; 3], u32)> = tets
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(at, tet)| {
+                SLOTS.iter().filter_map(move |slots| {
+                    let face = [tet[slots[0]], tet[slots[1]], tet[slots[2]]];
+                    if !keep(&face) {
+                        return None;
+                    }
+                    let mut key = face;
+                    key.sort_unstable();
+                    Some((key, at as u32))
+                }).collect::<SmallVec<[([u32; 3], u32); 4]>>()
+            })
+            .collect();
+        pairs.par_sort_unstable();
+        FaceOwners { pairs }
+    }
+
+    // AI-FUNC-SUMMARY: The tets carrying a face (nodes ascending), ascending; returns a slice of (face, tet) pairs, empty when none; side effects: none.
+    fn get(&self, key: &[u32; 3]) -> &[([u32; 3], u32)] {
+        let start = self.pairs.partition_point(|(f, _)| f < key);
+        let end = start + self.pairs[start..].partition_point(|(f, _)| f == key);
+        &self.pairs[start..end]
+    }
+
+    // AI-FUNC-SUMMARY: Each face once with its tets, in ascending face order; returns an iterator of (face, tets); side effects: none.
+    fn groups(&self) -> impl Iterator<Item = ([u32; 3], SmallVec<[u32; 2]>)> + '_ {
+        self.pairs
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|run| (run[0].0, run.iter().map(|(_, t)| *t).collect()))
+    }
+}
+
 // AI-FUNC-SUMMARY:
 // Purpose: Declare the material boundary the mesh's own labels define, wherever the cut did not
 //   draw it.
@@ -3747,14 +3799,7 @@ fn declare_labelled_boundary(
             key
         })
         .collect();
-    let mut sides: BTreeMap<[u32; 3], SmallVec<[u32; 2]>> = BTreeMap::new();
-    for (at, tet) in mesh.tets.iter().enumerate() {
-        for slots in [[0usize, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]] {
-            let mut face = [tet[slots[0]], tet[slots[1]], tet[slots[2]]];
-            face.sort_unstable();
-            sides.entry(face).or_default().push(at as u32);
-        }
-    }
+    let sides = FaceOwners::build(&mesh.tets, |_| true);
     let mut tagged: BTreeSet<([u32; 3], i32)> = BTreeSet::new();
     for face in out.iter() {
         let mut key = face.nodes;
@@ -3764,7 +3809,8 @@ fn declare_labelled_boundary(
     let empty: Vec<i32> = Vec::new();
     // Print-only (plan M-2.4): how many faces only `contact_chamfered_by` lets through.
     let mut chamfer_declared = 0usize;
-    for (face, at) in &sides {
+    for (face, at) in sides.groups() {
+        let (face, at) = (&face, &at);
         if at.len() != 2 {
             continue;
         }
@@ -3948,24 +3994,15 @@ fn declare_contact_components(
     // apex `h` away and would be rejected outright. That mistake made this whole pass
     // silently inert while 62,216 mesh faces sat exactly on A-6b's contact plane.
     const TET_FACES: [[usize; 3]; 4] = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
-    let mut shared: BTreeMap<[u32; 3], SmallVec<[u32; 2]>> = BTreeMap::new();
-    for (index, tet) in mesh.tets.iter().enumerate() {
-        for slots in TET_FACES {
-            let mut key = [tet[slots[0]], tet[slots[1]], tet[slots[2]]];
-            if !key.iter().all(|node| in_any(mesh.nodes[*node as usize])) {
-                continue;
-            }
-            key.sort_unstable();
-            shared.entry(key).or_default().push(index as u32);
-        }
-    }
+    let _ = TET_FACES;
+    let shared = FaceOwners::build(&mesh.tets, |key| key.iter().all(|node| in_any(mesh.nodes[*node as usize])));
 
     let mut tagged: BTreeSet<([u32; 3], i32)> = BTreeSet::new();
     for face in out.iter() {
         tagged.insert((face.nodes, face.component));
     }
     let mut extra: Vec<InterfaceFace> = Vec::new();
-    for (key, owners) in shared {
+    for (key, owners) in shared.groups() {
         if owners.len() != 2 {
             continue;
         }
