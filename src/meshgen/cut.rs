@@ -5655,6 +5655,28 @@ fn plc_attempt(
                 let Some(slot) = classifier.slot_of(components[group]) else {
                     return sheet_side(group, point);
                 };
+                // **A point on a domain-box plane is asked just inside the domain** (plan LS-4). A
+                // body the box clips is closed by a cap lying IN that plane, so a boundary
+                // triangle on the box face inside the clip curve sits on the body's own surface
+                // and its side is whatever rounding the parity reads - a12 at `auto`: cell 24520's
+                // top-face triangles went to the outside, the sphere's piece never closed and the
+                // cell was labelled background. Only box planes: pulling every sample inward was
+                // measured and refuted (a3, a6a).
+                let nudge = edge * 1.0e-6;
+                let inward = |v: f64, lo: f64, hi: f64| {
+                    if (v - lo).abs() <= edge * 1.0e-9 {
+                        v + nudge
+                    } else if (v - hi).abs() <= edge * 1.0e-9 {
+                        v - nudge
+                    } else {
+                        v
+                    }
+                };
+                let point = Vec3::new(
+                    inward(point.x, hull.0.x, hull.1.x),
+                    inward(point.y, hull.0.y, hull.1.y),
+                    inward(point.z, hull.0.z, hull.1.z),
+                );
                 let mut here = uncertain.get();
                 let inside = classifier.inside(point, slot, &mut here);
                 uncertain.set(here);

@@ -2439,6 +2439,10 @@ thread_local! {
 
 fn note_split(reason: &'static str) {
     LAST_SPLIT.with(|c| c.set(reason));
+    // Print-only: every step the fan takes on a focused cell (`RUSTMSPT_PLC_CELL`), not just the last.
+    if DIAG_CELL.with(|c| c.get()) {
+        eprintln!("[SPLIT-STEP] {reason}");
+    }
     if *SPLIT_FAN_DIAG.get_or_init(|| std::env::var_os("RUSTMSPT_PLC_DIAG").is_some()) {
         let mut guard = SPLIT_FAN_WHY.lock().unwrap_or_else(|e| e.into_inner());
         *guard.get_or_insert_with(BTreeMap::new).entry(reason).or_insert(0) += 1;
@@ -3735,6 +3739,15 @@ pub fn facet_split_fan(
         for b in a + 1..pieces.len() {
             if open_set(&pieces[b]) != open_a {
                 continue;
+            }
+            if DIAG_CELL.with(|c| c.get()) {
+                let at = |id: u32| points[id as usize];
+                eprintln!(
+                    "[SPLIT-FIN] pieces {a} ({} tris) and {b} ({} tris) open along {:?}",
+                    pieces[a].len(),
+                    pieces[b].len(),
+                    open_a.iter().map(|e| (e, at(e[0]), at(e[1]))).collect::<Vec<_>>()
+                );
             }
             let keys_b: BTreeMap<[u32; 3], usize> = pieces[b]
                 .iter()

@@ -98,6 +98,9 @@ on. Three rules keep that from being a coin toss:
   (`PointClassifier::hidden_by_precedence`; a3r's 74 whole-cell fans, 2026-10-18).
 * Otherwise the classifier answers, and an uncertain predicate answer is treated as no side, not as
   a guess.
+* A sample point (a triangle's centroid) lying on a **domain-box plane** is asked a millionth of an
+  edge inside the domain: a body the box clips is closed by a cap lying in that plane, so on the box
+  face its side is otherwise whatever rounding the parity reads (a12 at `auto`, cell 24520).
 
 A node merely *near* the surface (within `eps`) is not on it - treating it so was measured and
 refuted (a3r and a6a lost `[V5]`).
