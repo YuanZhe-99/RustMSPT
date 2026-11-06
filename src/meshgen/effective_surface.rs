@@ -636,19 +636,35 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             out.stats.refused_link += 1;
             continue;
         }
+        // The faces the collapse changes: u's, and v's too only when v moves. A locked v (on a
+        // curve, where other labels meet) stays put, so the faces around it of OTHER labels are not
+        // touched - widening the star to them once overwrote their reference sources with this
+        // label's, and a12's sphere came out carrying the cube's tags (`[V9]` 46, `[V6]` 50).
         let mut star: Vec<u32> = star_u.clone();
-        star.extend(vertex_faces[vi].iter().copied().filter(|f| alive[*f as usize]));
+        if !locked[vi] {
+            star.extend(vertex_faces[vi].iter().copied().filter(|f| alive[*f as usize]));
+        }
         star.sort_unstable();
         star.dedup();
+        let label = out.labels[star_u[0] as usize];
+        if star.iter().any(|f| out.labels[*f as usize] != label) {
+            out.stats.refused_link += 1;
+            continue;
+        }
         let changed: Vec<u32> = star.iter().copied().filter(|f| !gone.contains(f)).collect();
-        let mut footprint: Vec<u32> = star.iter().flat_map(|f| out.sources[*f as usize].iter().copied()).collect();
+        // Sources and certificate targets are this label's reference faces only: a face of the
+        // sphere is certified against the sphere, never against the cube beside it.
+        let mut footprint: Vec<u32> = star
+            .iter()
+            .flat_map(|f| out.sources[*f as usize].iter().copied())
+            .filter(|r| labels[*r as usize] == label)
+            .collect();
         footprint.sort_unstable();
         footprint.dedup();
         if footprint.len() > opts.max_footprint {
             out.stats.refused_footprint += 1;
             continue;
         }
-        let label = out.labels[star_u[0] as usize];
         let targets: Vec<[Vec3; 3]> = footprint.iter().map(|f| reference[*f as usize]).collect();
         let reference_normal = {
             let sum = targets.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, t| acc.add(t[1].sub(t[0]).cross(t[2].sub(t[0]))));
