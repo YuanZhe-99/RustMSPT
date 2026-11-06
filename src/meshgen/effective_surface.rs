@@ -1,0 +1,695 @@
+//! Plan LS-2/LS-3 (first piece): the effective surface `G_eff` and its two-sided error certificate.
+//!
+//! `simplify` reduces a reference surface (`G_ref`: a labelled triangle soup, as S2 leaves it) by
+//! quadric-ordered edge collapses inside smooth patches only. Every vertex on a locked edge - a
+//! crease sharper than the feature angle, a label boundary, a rim or a non-manifold edge - is
+//! fixed, so corners, sharp edges, intersection curves and contacts keep their identity and
+//! position exactly (geometry §15A). A collapse is committed only when the resulting faces are
+//! certified within `delta` of the reference in BOTH directions against the immutable reference
+//! (no drift: each check is against `G_ref`, never against the previous effective surface), keep
+//! the link condition, flip no face, intersect no other face, and keep each closed label's signed
+//! volume within its budget. The quadric only orders the queue; it proves nothing.
+//!
+//! `certify_triangle` is numerics §6A's certificate: a triangle is within `delta` of a target set
+//! when the distance from a representative point plus the radius of the triangle about that point
+//! is within `delta` (the distance function is 1-Lipschitz); otherwise it is split at its longest
+//! edge, under a work budget. UNKNOWN is never accepted.
+//!
+//! Not wired into the pipeline: contracts §5.1 keeps `fidelity.strategy: feature_envelope` refused
+//! until the effective surface is certified end to end (plan LS-3) and every consumer from S3 to S9
+//! reads it.
+
+use crate::geometry::closest::closest_on_triangle;
+use crate::meshgen::predicates::orient3d;
+use crate::types::Vec3;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+
+/// What `simplify` is allowed to do.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectiveOptions {
+    /// The two-sided distance bound against the reference, in model units (numerics §6A `δ_eff`).
+    pub delta: f64,
+    /// Edges whose faces' normals differ by more than this are locked creases.
+    pub feature_angle_deg: f64,
+    /// Per closed label: the relative signed-volume change allowed.
+    pub volume_error_rel: f64,
+    /// Subdivisions one certificate may spend before it answers UNKNOWN.
+    pub certificate_budget: usize,
+    /// Reference faces one effective face may stand for; a collapse past it is refused.
+    pub max_footprint: usize,
+}
+
+impl Default for EffectiveOptions {
+    // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 4,096 subdivisions, 512-face footprints; returns EffectiveOptions; side effects: none.
+    fn default() -> Self {
+        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 4096, max_footprint: 512 }
+    }
+}
+
+/// The certificate's answer (numerics §6A rule 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Certificate {
+    Accept,
+    Reject,
+    Unknown,
+}
+
+/// Why `simplify` refused a collapse, counted for the report.
+#[derive(Debug, Clone, Default)]
+pub struct EffectiveStats {
+    pub faces_before: usize,
+    pub faces_after: usize,
+    pub collapses: usize,
+    pub locked_vertices: usize,
+    pub refused_link: usize,
+    pub refused_flip: usize,
+    pub refused_certificate: usize,
+    pub refused_unknown: usize,
+    pub refused_intersection: usize,
+    pub refused_volume: usize,
+    pub refused_footprint: usize,
+}
+
+/// `G_eff`: the simplified surface, every face's label, and the reference faces it stands for.
+#[derive(Debug, Clone)]
+pub struct EffectiveSurface {
+    /// The reference's vertices; a collapse removes a vertex from use, never moves one.
+    pub vertices: Vec<Vec3>,
+    pub faces: Vec<[u32; 3]>,
+    pub labels: Vec<u32>,
+    /// Per effective face: the reference faces whose area it stands for (many-to-many, sorted).
+    pub sources: Vec<Vec<u32>>,
+    pub stats: EffectiveStats,
+}
+
+// AI-FUNC-SUMMARY: Euclidean length of a vector; returns f64; side effects: none.
+fn norm(v: Vec3) -> f64 {
+    v.dot(v).sqrt()
+}
+
+// AI-FUNC-SUMMARY: Distance from a point to a triangle (closest point by Voronoi regions); returns f64; side effects: none.
+fn point_triangle_distance(p: Vec3, t: &[Vec3; 3]) -> f64 {
+    let a = |v: Vec3| [v.x, v.y, v.z];
+    let q = closest_on_triangle(&a(p), &a(t[0]), &a(t[1]), &a(t[2]));
+    norm(p.sub(Vec3::new(q[0], q[1], q[2])))
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Numerics §6A's certificate - is every point of triangle `t` within `delta` of the union of `targets`?
+// Inputs: the triangle, the target triangles, the bound, and the subdivision budget.
+// Returns: Accept (proved), Reject (a point of `t` is proved farther than `delta`), or Unknown (the budget ran out).
+// Side effects: None.
+// Notes: The distance to one convex target triangle is convex, so over a sub-triangle it peaks at a
+//   corner: Accept the sub-triangle when one target is within delta of all three corners, Reject
+//   when the lower bound of its centroid's distance to every target exceeds delta, else split at
+//   the longest edge (ties by corner order) and recurse. The f64 distance carries a relative and an absolute
+//   margin scaled by the triangle's own size, so a rounding error widens the bracket and can only
+//   cost an Accept, never fake one. An empty target set rejects.
+pub fn certify_triangle(t: [Vec3; 3], targets: &[[Vec3; 3]], delta: f64, budget: usize) -> Certificate {
+    if targets.is_empty() {
+        return Certificate::Reject;
+    }
+    let scale = t.iter().chain(targets.iter().flatten()).map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs())).fold(1.0f64, f64::max);
+    let margin = 64.0 * f64::EPSILON * scale;
+    let mut stack: Vec<[Vec3; 3]> = vec![t];
+    let mut spent = 0usize;
+    while let Some(tri) = stack.pop() {
+        // The distance to one convex target is a convex function, so its maximum over a triangle is
+        // at a corner: one target within `delta` of all three corners covers the whole triangle.
+        let best = targets
+            .iter()
+            .map(|g| tri.iter().map(|v| point_triangle_distance(*v, g)).fold(0.0f64, f64::max))
+            .fold(f64::INFINITY, f64::min);
+        if best * (1.0 + 1e-12) + margin <= delta {
+            continue;
+        }
+        let c = tri[0].add(tri[1]).add(tri[2]).scale(1.0 / 3.0);
+        let d = targets.iter().map(|g| point_triangle_distance(c, g)).fold(f64::INFINITY, f64::min);
+        let d_lo = d * (1.0 - 1e-12) - margin;
+        if d_lo > delta {
+            return Certificate::Reject;
+        }
+        spent += 1;
+        if spent > budget {
+            return Certificate::Unknown;
+        }
+        let edges = [(0usize, 1usize), (1, 2), (2, 0)];
+        let (i, j) = edges
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                norm(tri[a.1].sub(tri[a.0])).total_cmp(&norm(tri[b.1].sub(tri[b.0]))).then(b.0.cmp(&a.0))
+            })
+            .unwrap_or((0, 1));
+        let k = 3 - i - j;
+        let m = tri[i].add(tri[j]).scale(0.5);
+        stack.push([tri[i], m, tri[k]]);
+        stack.push([m, tri[j], tri[k]]);
+    }
+    Certificate::Accept
+}
+
+// AI-FUNC-SUMMARY: Sign of an exact orientation determinant as -1, 0 or 1; returns i32; side effects: none.
+fn sgn(v: f64) -> i32 {
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Conservative segment-triangle contact test on exact orientation signs.
+// Inputs: the segment's ends and the triangle.
+// Returns: true when the segment crosses or touches the triangle, or may (coplanar with overlapping boxes).
+// Side effects: None.
+// Notes: Conservative on purpose: a touch is a new contact the reference does not have, so a
+//   collapse that makes one is refused like a crossing.
+fn segment_meets_triangle(p: Vec3, q: Vec3, t: &[Vec3; 3]) -> bool {
+    let s1 = sgn(orient3d(t[0], t[1], t[2], p));
+    let s2 = sgn(orient3d(t[0], t[1], t[2], q));
+    if s1 * s2 > 0 {
+        return false;
+    }
+    if s1 == 0 && s2 == 0 {
+        let lo = |k: usize| t.iter().map(|v| [v.x, v.y, v.z][k]).fold(f64::INFINITY, f64::min);
+        let hi = |k: usize| t.iter().map(|v| [v.x, v.y, v.z][k]).fold(f64::NEG_INFINITY, f64::max);
+        return (0..3).all(|k| {
+            let (a, b) = ([p.x, p.y, p.z][k], [q.x, q.y, q.z][k]);
+            a.min(b) <= hi(k) && a.max(b) >= lo(k)
+        });
+    }
+    let e = [sgn(orient3d(p, q, t[0], t[1])), sgn(orient3d(p, q, t[1], t[2])), sgn(orient3d(p, q, t[2], t[0]))];
+    !(e.iter().any(|s| *s > 0) && e.iter().any(|s| *s < 0))
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Whether two triangles meet anywhere they are not allowed to.
+// Inputs: the two triangles by node id and the vertex table.
+// Returns: true when they share no vertex and meet, or share one vertex and meet away from it; false for triangles sharing an edge.
+// Side effects: None.
+fn triangles_meet(a: [u32; 3], b: [u32; 3], vertices: &[Vec3]) -> bool {
+    let shared: Vec<u32> = a.iter().copied().filter(|x| b.contains(x)).collect();
+    if shared.len() >= 2 {
+        return false;
+    }
+    let (ta, tb) = (a.map(|x| vertices[x as usize]), b.map(|x| vertices[x as usize]));
+    let edges = |t: [u32; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+    let check = |e: (u32, u32), tri: &[Vec3; 3]| {
+        if shared.len() == 1 && (e.0 == shared[0] || e.1 == shared[0]) {
+            return false;
+        }
+        segment_meets_triangle(vertices[e.0 as usize], vertices[e.1 as usize], tri)
+    };
+    edges(a).iter().any(|e| check(*e, &tb)) || edges(b).iter().any(|e| check(*e, &ta))
+}
+
+// AI-FUNC-SUMMARY: Unit normal of a triangle (zero for a degenerate one); returns Vec3; side effects: none.
+fn unit_normal(t: [Vec3; 3]) -> Vec3 {
+    let n = t[1].sub(t[0]).cross(t[2].sub(t[0]));
+    let l = norm(n);
+    if l > 0.0 {
+        n.scale(1.0 / l)
+    } else {
+        n
+    }
+}
+
+// AI-FUNC-SUMMARY: Signed volume contribution of one triangle about the origin; returns f64; side effects: none.
+fn tri_volume(t: [Vec3; 3]) -> f64 {
+    t[0].dot(t[1].cross(t[2])) / 6.0
+}
+
+// AI-FUNC-SUMMARY: Area-weighted plane quadric (10 upper-triangular entries of p p^T) of one triangle; returns [f64; 10]; side effects: none.
+fn face_quadric(t: [Vec3; 3]) -> [f64; 10] {
+    let n = t[1].sub(t[0]).cross(t[2].sub(t[0]));
+    let area = 0.5 * norm(n);
+    let u = unit_normal(t);
+    let p = [u.x, u.y, u.z, -u.dot(t[0])];
+    let mut q = [0.0; 10];
+    let mut k = 0;
+    for i in 0..4 {
+        for j in i..4 {
+            q[k] = area * p[i] * p[j];
+            k += 1;
+        }
+    }
+    q
+}
+
+// AI-FUNC-SUMMARY: v^T Q v for the homogeneous point (v, 1); returns f64; side effects: none.
+fn quadric_cost(q: &[f64; 10], v: Vec3) -> f64 {
+    let x = [v.x, v.y, v.z, 1.0];
+    let mut s = 0.0;
+    let mut k = 0;
+    for i in 0..4 {
+        for j in i..4 {
+            s += if i == j { q[k] * x[i] * x[j] } else { 2.0 * q[k] * x[i] * x[j] };
+            k += 1;
+        }
+    }
+    s
+}
+
+/// A uniform bucket grid over face boxes, for the intersection broad phase.
+struct FaceGrid {
+    cell: f64,
+    buckets: HashMap<(i64, i64, i64), Vec<u32>>,
+}
+
+impl FaceGrid {
+    // AI-FUNC-SUMMARY: Bucket coordinates a box covers; returns the inclusive integer ranges; side effects: none.
+    fn range(&self, lo: Vec3, hi: Vec3) -> [(i64, i64); 3] {
+        let f = |a: f64, b: f64| ((a / self.cell).floor() as i64, (b / self.cell).floor() as i64);
+        [f(lo.x, hi.x), f(lo.y, hi.y), f(lo.z, hi.z)]
+    }
+
+    // AI-FUNC-SUMMARY: Register a face under every bucket its box covers; returns nothing; side effects: grows the grid.
+    fn insert(&mut self, id: u32, t: [Vec3; 3]) {
+        let (lo, hi) = bbox(&t);
+        let r = self.range(lo, hi);
+        for x in r[0].0..=r[0].1 {
+            for y in r[1].0..=r[1].1 {
+                for z in r[2].0..=r[2].1 {
+                    self.buckets.entry((x, y, z)).or_default().push(id);
+                }
+            }
+        }
+    }
+
+    // AI-FUNC-SUMMARY: Faces registered under any bucket a box covers, sorted and unique; returns Vec<u32>; side effects: none.
+    fn near(&self, lo: Vec3, hi: Vec3) -> Vec<u32> {
+        let r = self.range(lo, hi);
+        let mut out = Vec::new();
+        for x in r[0].0..=r[0].1 {
+            for y in r[1].0..=r[1].1 {
+                for z in r[2].0..=r[2].1 {
+                    if let Some(v) = self.buckets.get(&(x, y, z)) {
+                        out.extend_from_slice(v);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+// AI-FUNC-SUMMARY: Axis-aligned bounding box of a triangle; returns (lo, hi); side effects: none.
+fn bbox(t: &[Vec3; 3]) -> (Vec3, Vec3) {
+    let lo = Vec3::new(t[0].x.min(t[1].x).min(t[2].x), t[0].y.min(t[1].y).min(t[2].y), t[0].z.min(t[1].z).min(t[2].z));
+    let hi = Vec3::new(t[0].x.max(t[1].x).max(t[2].x), t[0].y.max(t[1].y).max(t[2].y), t[0].z.max(t[1].z).max(t[2].z));
+    (lo, hi)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Plan LS-2's constrained simplification of a reference surface into `G_eff`.
+// Inputs: the reference's vertices, faces and per-face labels (one label per patch identity: a
+//   component set and side), and the options.
+// Returns: EffectiveSurface - faces over the same vertex ids, their labels and reference sources,
+//   with the refusal counts.
+// Side effects: None.
+// Notes: Deterministic: the queue orders by (quadric cost, u, v) with `total_cmp`, and stale entries
+//   are skipped by per-vertex stamps. A vertex is free only if every edge around it is shared by
+//   exactly two faces of one label meeting within the feature angle and its faces form a closed fan;
+//   only a free vertex `u` is removed, onto a neighbour `v`, so no locked vertex ever moves and no
+//   locked edge is ever collapsed. `delta <= 0` returns the reference unchanged.
+pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &EffectiveOptions) -> EffectiveSurface {
+    let n = vertices.len();
+    let reference: Vec<[Vec3; 3]> = faces.iter().map(|f| f.map(|x| vertices[x as usize])).collect();
+    let mut out = EffectiveSurface {
+        vertices: vertices.to_vec(),
+        faces: faces.to_vec(),
+        labels: labels.to_vec(),
+        sources: (0..faces.len() as u32).map(|i| vec![i]).collect(),
+        stats: EffectiveStats { faces_before: faces.len(), faces_after: faces.len(), ..Default::default() },
+    };
+    if opts.delta <= 0.0 || faces.is_empty() {
+        return out;
+    }
+    let mut alive = vec![true; faces.len()];
+    let mut vertex_faces: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (i, f) in faces.iter().enumerate() {
+        for x in f {
+            vertex_faces[*x as usize].push(i as u32);
+        }
+    }
+    // Locked edges: not exactly two faces, two labels, or a crease.
+    let mut edge_faces: BTreeMap<[u32; 2], Vec<u32>> = BTreeMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (f[k], f[(k + 1) % 3]);
+            edge_faces.entry([a.min(b), a.max(b)]).or_default().push(i as u32);
+        }
+    }
+    let crease_cos = opts.feature_angle_deg.to_radians().cos();
+    let mut locked = vec![false; n];
+    for (e, list) in &edge_faces {
+        let lock = list.len() != 2
+            || labels[list[0] as usize] != labels[list[1] as usize]
+            || unit_normal(reference[list[0] as usize]).dot(unit_normal(reference[list[1] as usize])) < crease_cos;
+        if lock {
+            locked[e[0] as usize] = true;
+            locked[e[1] as usize] = true;
+        }
+    }
+    // A vertex whose faces are not one closed fan (a pinch) is locked too.
+    for (v, list) in vertex_faces.iter().enumerate() {
+        if locked[v] || list.is_empty() {
+            continue;
+        }
+        let mut next: BTreeMap<u32, u32> = BTreeMap::new();
+        for f in list {
+            let t = faces[*f as usize];
+            let k = t.iter().position(|x| *x as usize == v).unwrap_or(0);
+            next.insert(t[(k + 1) % 3], t[(k + 2) % 3]);
+        }
+        let start = *next.keys().next().unwrap_or(&0);
+        let (mut at, mut steps) = (start, 0usize);
+        while let Some(nx) = next.get(&at) {
+            at = *nx;
+            steps += 1;
+            if at == start || steps > list.len() {
+                break;
+            }
+        }
+        if at != start || steps != list.len() || next.len() != list.len() {
+            locked[v] = true;
+        }
+    }
+    out.stats.locked_vertices = locked.iter().filter(|l| **l).count();
+    let mut quadric: Vec<[f64; 10]> = vec![[0.0; 10]; n];
+    for (i, f) in faces.iter().enumerate() {
+        let q = face_quadric(reference[i]);
+        for x in f {
+            for k in 0..10 {
+                quadric[*x as usize][k] += q[k];
+            }
+        }
+    }
+    let mut volume: BTreeMap<u32, f64> = BTreeMap::new();
+    for (i, t) in reference.iter().enumerate() {
+        *volume.entry(labels[i]).or_default() += tri_volume(*t);
+    }
+    let initial_volume = volume.clone();
+    let mean_edge = edge_faces.keys().map(|e| norm(vertices[e[1] as usize].sub(vertices[e[0] as usize]))).sum::<f64>()
+        / edge_faces.len().max(1) as f64;
+    let mut grid = FaceGrid { cell: (mean_edge * 2.0).max(f64::MIN_POSITIVE), buckets: HashMap::new() };
+    for (i, t) in reference.iter().enumerate() {
+        grid.insert(i as u32, *t);
+    }
+    let mut stamp = vec![0u32; n];
+    let neighbours = |v: usize, vf: &Vec<Vec<u32>>, fs: &Vec<[u32; 3]>, alive: &Vec<bool>| -> BTreeSet<u32> {
+        vf[v].iter().filter(|f| alive[**f as usize]).flat_map(|f| fs[*f as usize]).filter(|x| *x as usize != v).collect()
+    };
+    let mut heap: BinaryHeap<Reverse<(OrdF64, u32, u32, u32, u32)>> = BinaryHeap::new();
+    let push = |heap: &mut BinaryHeap<_>, u: u32, v: u32, quadric: &Vec<[f64; 10]>, vertices: &[Vec3], stamp: &Vec<u32>| {
+        let mut q = quadric[u as usize];
+        for k in 0..10 {
+            q[k] += quadric[v as usize][k];
+        }
+        let cost = quadric_cost(&q, vertices[v as usize]);
+        heap.push(Reverse((OrdF64(cost), u, v, stamp[u as usize], stamp[v as usize])));
+    };
+    for u in 0..n {
+        if locked[u] || vertex_faces[u].is_empty() {
+            continue;
+        }
+        for v in neighbours(u, &vertex_faces, &out.faces, &alive) {
+            push(&mut heap, u as u32, v, &quadric, vertices, &stamp);
+        }
+    }
+    while let Some(Reverse((_, u, v, su, sv))) = heap.pop() {
+        let (ui, vi) = (u as usize, v as usize);
+        if stamp[ui] != su || stamp[vi] != sv || locked[ui] {
+            continue;
+        }
+        let star: Vec<u32> = vertex_faces[ui].iter().copied().filter(|f| alive[*f as usize]).collect();
+        if star.is_empty() {
+            continue;
+        }
+        let (gone, kept): (Vec<u32>, Vec<u32>) = star.iter().partition(|f| out.faces[**f as usize].contains(&v));
+        if gone.len() != 2 {
+            out.stats.refused_link += 1;
+            continue;
+        }
+        // Link condition: the only common neighbours of u and v are the apexes of the two faces on uv.
+        let apexes: BTreeSet<u32> =
+            gone.iter().flat_map(|f| out.faces[*f as usize]).filter(|x| *x != u && *x != v).collect();
+        let nu = neighbours(ui, &vertex_faces, &out.faces, &alive);
+        let nv = neighbours(vi, &vertex_faces, &out.faces, &alive);
+        let common: BTreeSet<u32> = nu.intersection(&nv).copied().collect();
+        if common != apexes || apexes.len() != 2 {
+            out.stats.refused_link += 1;
+            continue;
+        }
+        let new_faces: Vec<[u32; 3]> =
+            kept.iter().map(|f| out.faces[*f as usize].map(|x| if x == u { v } else { x })).collect();
+        let pts = |f: [u32; 3]| f.map(|x| out.vertices[x as usize]);
+        // No flip and no degeneracy.
+        let flipped = kept.iter().zip(&new_faces).any(|(f, g)| {
+            let (a, b) = (unit_normal(pts(out.faces[*f as usize])), unit_normal(pts(*g)));
+            norm(b) == 0.0 || a.dot(b) <= 0.0
+        });
+        if flipped {
+            out.stats.refused_flip += 1;
+            continue;
+        }
+        let mut footprint: Vec<u32> = star.iter().flat_map(|f| out.sources[*f as usize].iter().copied()).collect();
+        footprint.sort_unstable();
+        footprint.dedup();
+        if footprint.len() > opts.max_footprint {
+            out.stats.refused_footprint += 1;
+            continue;
+        }
+        // Volume of the label, signed and running, against its starting value.
+        let label = out.labels[star[0] as usize];
+        let dv: f64 = new_faces.iter().map(|g| tri_volume(pts(*g))).sum::<f64>()
+            - star.iter().map(|f| tri_volume(pts(out.faces[*f as usize]))).sum::<f64>();
+        let v0 = initial_volume[&label];
+        if v0.abs() > 0.0 && (volume[&label] + dv - v0).abs() > opts.volume_error_rel * v0.abs() {
+            out.stats.refused_volume += 1;
+            continue;
+        }
+        // Intersections with every other effective face near the new ones.
+        let mut hit = false;
+        'faces: for g in &new_faces {
+            let (lo, hi) = bbox(&pts(*g));
+            for other in grid.near(lo, hi) {
+                if !alive[other as usize] || star.contains(&other) {
+                    continue;
+                }
+                if triangles_meet(*g, out.faces[other as usize], &out.vertices) {
+                    hit = true;
+                    break 'faces;
+                }
+            }
+        }
+        if hit {
+            out.stats.refused_intersection += 1;
+            continue;
+        }
+        // Two-sided certificate against the immutable reference.
+        let targets: Vec<[Vec3; 3]> = footprint.iter().map(|f| reference[*f as usize]).collect();
+        let mut verdict = Certificate::Accept;
+        for g in &new_faces {
+            let c = certify_triangle(pts(*g), &targets, opts.delta, opts.certificate_budget);
+            if c != Certificate::Accept {
+                verdict = c;
+                break;
+            }
+        }
+        if verdict == Certificate::Accept {
+            // The reverse direction: each reference face of the footprint must lie near the new faces
+            // or the unchanged collar around them.
+            let mut collar: BTreeSet<u32> = BTreeSet::new();
+            for x in apexes.iter().chain(nu.iter()) {
+                for f in &vertex_faces[*x as usize] {
+                    if alive[*f as usize] && !star.contains(f) {
+                        collar.insert(*f);
+                    }
+                }
+            }
+            let mut near: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts(*g)).collect();
+            near.extend(collar.iter().map(|f| pts(out.faces[*f as usize])));
+            for t in &targets {
+                let c = certify_triangle(*t, &near, opts.delta, opts.certificate_budget);
+                if c != Certificate::Accept {
+                    verdict = c;
+                    break;
+                }
+            }
+        }
+        match verdict {
+            Certificate::Accept => {}
+            Certificate::Reject => {
+                out.stats.refused_certificate += 1;
+                continue;
+            }
+            Certificate::Unknown => {
+                out.stats.refused_unknown += 1;
+                continue;
+            }
+        }
+        // Commit.
+        for f in &gone {
+            alive[*f as usize] = false;
+        }
+        for (f, g) in kept.iter().zip(&new_faces) {
+            out.faces[*f as usize] = *g;
+            out.sources[*f as usize] = footprint.clone();
+            vertex_faces[vi].push(*f);
+            grid.insert(*f, pts(*g));
+        }
+        vertex_faces[ui].clear();
+        *volume.get_mut(&label).unwrap_or(&mut 0.0) += dv;
+        for k in 0..10 {
+            let add = quadric[ui][k];
+            quadric[vi][k] += add;
+        }
+        out.stats.collapses += 1;
+        locked[ui] = true;
+        let touched: BTreeSet<u32> = nu.iter().copied().chain(std::iter::once(v)).collect();
+        for x in &touched {
+            stamp[*x as usize] += 1;
+        }
+        for x in &touched {
+            let xi = *x as usize;
+            if locked[xi] {
+                continue;
+            }
+            for y in neighbours(xi, &vertex_faces, &out.faces, &alive) {
+                push(&mut heap, *x, y, &quadric, vertices, &stamp);
+            }
+        }
+    }
+    let keep: Vec<usize> = (0..out.faces.len()).filter(|i| alive[*i]).collect();
+    out.faces = keep.iter().map(|i| out.faces[*i]).collect();
+    out.labels = keep.iter().map(|i| out.labels[*i]).collect();
+    out.sources = keep.iter().map(|i| out.sources[*i].clone()).collect();
+    out.stats.faces_after = out.faces.len();
+    out
+}
+
+/// `f64` ordered by `total_cmp`, for the deterministic queue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrdF64(f64);
+
+impl Eq for OrdF64 {}
+
+impl PartialOrd for OrdF64 {
+    // AI-FUNC-SUMMARY: Total order on f64 via total_cmp; returns Some(Ordering); side effects: none.
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF64 {
+    // AI-FUNC-SUMMARY: Total order on f64 via total_cmp; returns Ordering; side effects: none.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::load_stl;
+    use std::path::Path;
+
+    fn soup(path: &str) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let mesh = load_stl(Path::new(path)).expect("fixture loads");
+        (mesh.vertices.clone(), mesh.faces.iter().map(|f| [f.a as u32, f.b as u32, f.c as u32]).collect())
+    }
+
+    #[test]
+    fn the_certificate_accepts_coincident_and_rejects_far_triangles() {
+        let t = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        assert_eq!(certify_triangle(t, &[t], 1e-9, 64), Certificate::Accept);
+        let lifted = t.map(|p| p.add(Vec3::new(0.0, 0.0, 0.1)));
+        assert_eq!(certify_triangle(lifted, &[t], 0.05, 64), Certificate::Reject);
+        assert_eq!(certify_triangle(lifted, &[t], 0.1 + 1e-9, 64), Certificate::Accept);
+        // Two targets that only together cover a triangle need subdivision; none is allowed here.
+        let halves = [
+            [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.5, 0.5, 0.0)],
+            [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.5, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        ];
+        assert_eq!(certify_triangle(t, &halves, 1e-9, 0), Certificate::Unknown);
+        assert_eq!(certify_triangle(t, &halves, 1e-9, 64), Certificate::Accept);
+    }
+
+    #[test]
+    fn a_sphere_loses_faces_and_stays_within_delta_both_ways() {
+        let (v, f) = soup("data/fixtures/meshgen/acceptance/a1_sphere.stl");
+        let labels = vec![1u32; f.len()];
+        // At 2e-3 the sphere is already as coarse as the bound allows: removing any vertex moves the
+        // surface by about e^2 / 2R = 2.7e-3, and every candidate is refused by the certificate.
+        let tight = simplify(&v, &f, &labels, &EffectiveOptions { delta: 2e-3, ..Default::default() });
+        assert_eq!(tight.stats.collapses, 0);
+        assert!(tight.stats.refused_certificate > 0);
+        let delta = 1e-2;
+        let opts = EffectiveOptions { delta, ..Default::default() };
+        let eff = simplify(&v, &f, &labels, &opts);
+        // Vertex-subset collapses only cut volume away, so the 1 % volume budget binds first.
+        assert!(eff.faces.len() * 4 < f.len() * 3, "{} -> {} {:?}", f.len(), eff.faces.len(), eff.stats);
+        assert_eq!(eff.stats.locked_vertices, 0);
+        let reference: Vec<[Vec3; 3]> = f.iter().map(|t| t.map(|x| v[x as usize])).collect();
+        let effective: Vec<[Vec3; 3]> = eff.faces.iter().map(|t| t.map(|x| eff.vertices[x as usize])).collect();
+        for t in &effective {
+            assert_eq!(certify_triangle(*t, &reference, delta, 100_000), Certificate::Accept);
+        }
+        for t in &reference {
+            assert_eq!(certify_triangle(*t, &effective, delta, 100_000), Certificate::Accept);
+        }
+        // Closed and manifold: every edge on exactly two faces.
+        let mut uses: BTreeMap<[u32; 2], usize> = BTreeMap::new();
+        for t in &eff.faces {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *uses.entry([a.min(b), a.max(b)]).or_default() += 1;
+            }
+        }
+        assert!(uses.values().all(|c| *c == 2));
+        // Deterministic.
+        assert_eq!(simplify(&v, &f, &labels, &opts).faces, eff.faces);
+    }
+
+    #[test]
+    fn a_cube_keeps_every_corner_and_edge() {
+        let (v, f) = soup("data/fixtures/meshgen/acceptance/a2_cube.stl");
+        let labels = vec![1u32; f.len()];
+        let eff = simplify(&v, &f, &labels, &EffectiveOptions { delta: 1e-2, ..Default::default() });
+        assert_eq!(eff.faces, f, "every vertex of a cube is a corner");
+        assert_eq!(eff.stats.collapses, 0);
+    }
+
+    #[test]
+    fn a_label_boundary_is_locked() {
+        let (v, f) = soup("data/fixtures/meshgen/acceptance/a1_sphere.stl");
+        // Two labels split by the sign of each face's centroid z: the equator ring must survive.
+        let labels: Vec<u32> = f
+            .iter()
+            .map(|t| if t.iter().map(|x| v[*x as usize].z).sum::<f64>() > 3.0 * 0.5 { 1 } else { 2 })
+            .collect();
+        let eff = simplify(&v, &f, &labels, &EffectiveOptions { delta: 1e-2, ..Default::default() });
+        let mut boundary_before: BTreeSet<[u32; 2]> = BTreeSet::new();
+        let mut boundary_after: BTreeSet<[u32; 2]> = BTreeSet::new();
+        for (set, faces, labels) in [(&mut boundary_before, &f, &labels), (&mut boundary_after, &eff.faces, &eff.labels)] {
+            let mut by_edge: BTreeMap<[u32; 2], BTreeSet<u32>> = BTreeMap::new();
+            for (t, l) in faces.iter().zip(labels.iter()) {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    by_edge.entry([a.min(b), a.max(b)]).or_default().insert(*l);
+                }
+            }
+            set.extend(by_edge.into_iter().filter(|(_, l)| l.len() > 1).map(|(e, _)| e));
+        }
+        assert!(!boundary_before.is_empty());
+        assert_eq!(boundary_before, boundary_after);
+        assert!(eff.faces.len() < f.len());
+    }
+}
