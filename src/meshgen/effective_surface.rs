@@ -20,7 +20,7 @@
 //! reads it.
 
 use crate::geometry::closest::closest_on_triangle;
-use crate::meshgen::predicates::orient3d;
+use crate::meshgen::predicates::{best_projection_axis, orient2d_axis, orient3d};
 use crate::types::Vec3;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -38,10 +38,10 @@ pub struct EffectiveOptions {
     pub certificate_budget: usize,
     /// Reference faces one effective face may stand for; a collapse past it is refused.
     pub max_footprint: usize,
-    /// A neighbourhood is locked when another wall - a face of another label, or one facing the
-    /// collapse's faces - lies within this multiple of `delta` (plan §3.2 rule 6: `delta` at most a
-    /// tenth of the gap). No separation is guessed: a wall inside the reach locks, one beyond it
-    /// cannot be met by a move of at most `delta`.
+    /// Plan §3.2 rule 6: near another wall - a face of another label, or one facing the
+    /// collapse's faces - the bound is `separation / gap_factor`, the separation measured by exact
+    /// triangle distance; a wall in contact locks the neighbourhood. Walls beyond
+    /// `gap_factor * delta` leave `delta` as it is.
     pub gap_factor: f64,
 }
 
@@ -75,6 +75,8 @@ pub struct EffectiveStats {
     pub refused_volume: usize,
     pub refused_footprint: usize,
     pub refused_gap: usize,
+    /// Collapses certified at a bound tightened by a nearby wall (rule 6).
+    pub tightened_by_gap: usize,
 }
 
 /// `G_eff`: the simplified surface, every face's label, and the reference faces it stands for.
@@ -195,11 +197,30 @@ fn segment_meets_triangle(p: Vec3, q: Vec3, t: &[Vec3; 3]) -> bool {
         return false;
     }
     if s1 == 0 && s2 == 0 {
-        let lo = |k: usize| t.iter().map(|v| [v.x, v.y, v.z][k]).fold(f64::INFINITY, f64::min);
-        let hi = |k: usize| t.iter().map(|v| [v.x, v.y, v.z][k]).fold(f64::NEG_INFINITY, f64::max);
-        return (0..3).all(|k| {
-            let (a, b) = ([p.x, p.y, p.z][k], [q.x, q.y, q.z][k]);
-            a.min(b) <= hi(k) && a.max(b) >= lo(k)
+        // Coplanar: decide in the plane with exact 2D signs. A box overlap is no answer here - two
+        // coplanar neighbours sharing a corner always overlap in their boxes, and p1's flat faces
+        // made that most of its 8,600 intersection refusals.
+        let axis = best_projection_axis(t[0], t[1], t[2]);
+        let o = |a: Vec3, b: Vec3, c: Vec3| sgn(orient2d_axis(a, b, c, axis));
+        let turn = o(t[0], t[1], t[2]);
+        if turn == 0 {
+            return true;
+        }
+        let inside = |x: Vec3| (0..3).all(|k| o(t[k], t[(k + 1) % 3], x) * turn >= 0);
+        if inside(p) || inside(q) {
+            return true;
+        }
+        let on = |a: Vec3, b: Vec3, x: Vec3| {
+            x.x >= a.x.min(b.x) && x.x <= a.x.max(b.x) && x.y >= a.y.min(b.y) && x.y <= a.y.max(b.y) && x.z >= a.z.min(b.z) && x.z <= a.z.max(b.z)
+        };
+        return (0..3).any(|k| {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let (d1, d2, d3, d4) = (o(a, b, p), o(a, b, q), o(p, q, a), o(p, q, b));
+            (d1 * d2 < 0 && d3 * d4 < 0)
+                || (d1 == 0 && on(a, b, p))
+                || (d2 == 0 && on(a, b, q))
+                || (d3 == 0 && on(p, q, a))
+                || (d4 == 0 && on(p, q, b))
         });
     }
     let e = [sgn(orient3d(p, q, t[0], t[1])), sgn(orient3d(p, q, t[1], t[2])), sgn(orient3d(p, q, t[2], t[0]))];
@@ -615,6 +636,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 }
             }
         }
+        let mut local_delta = opts.delta;
         // Rule 6: another wall within reach locks the neighbourhood. Faces two rings out on the
         // same sheet are neighbours, not walls; a same-label face counts as a wall only when it
         // faces the collapse (a fold or the far side of a thin part).
@@ -634,33 +656,39 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 hi = Vec3::new(hi.x.max(b.x), hi.y.max(b.y), hi.z.max(b.z));
             }
             let pad = Vec3::new(reach, reach, reach);
-            let walled = grid.near(lo.sub(pad), hi.add(pad)).into_iter().any(|other| {
+            let mut separation = f64::INFINITY;
+            for other in grid.near(lo.sub(pad), hi.add(pad)) {
                 if !alive[other as usize] || star.binary_search(&other).is_ok() {
-                    return false;
+                    continue;
                 }
                 let t = out.faces[other as usize];
                 if t.iter().any(|x| ring.contains(x)) {
-                    return false;
+                    continue;
                 }
                 let tri = t.map(|x| out.vertices[x as usize]);
                 let (a, b) = bbox(&tri);
                 let gap = |l1: f64, h1: f64, l2: f64, h2: f64| (l2 - h1).max(l1 - h2).max(0.0);
-                if norm(Vec3::new(gap(lo.x, hi.x, a.x, b.x), gap(lo.y, hi.y, a.y, b.y), gap(lo.z, hi.z, a.z, b.z))) > reach {
-                    return false;
+                if norm(Vec3::new(gap(lo.x, hi.x, a.x, b.x), gap(lo.y, hi.y, a.y, b.y), gap(lo.z, hi.z, a.z, b.z))) > reach.min(separation) {
+                    continue;
+                }
+                if !(out.labels[other as usize] != label || normals.iter().any(|n| n.dot(unit_normal(tri)) < -0.5)) {
+                    continue;
                 }
                 // The box only screens: a curved star's box reaches far inside the body.
-                if star.iter().all(|f| triangle_distance(out.faces[*f as usize].map(|x| out.vertices[x as usize]), tri) > reach) {
-                    return false;
+                for f in &star {
+                    separation = separation.min(triangle_distance(out.faces[*f as usize].map(|x| out.vertices[x as usize]), tri));
                 }
-                let w = out.labels[other as usize] != label || normals.iter().any(|n| n.dot(unit_normal(tri)) < -0.5);
-                if w && std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
-                    eprintln!("[EFF-GAP] u {u} star box {:?}..{:?} other {other} label {} vs {label} tri {:?}", lo, hi, out.labels[other as usize], tri);
-                }
-                w
-            });
-            if walled {
+            }
+            // Rule 6: the local bound is a tenth of the measured separation, so two walls moving
+            // toward each other spend at most a fifth of the gap between them; a wall in contact
+            // (no separation to speak of) locks the neighbourhood.
+            local_delta = opts.delta.min(separation / opts.gap_factor * (1.0 - 1e-12));
+            if !(local_delta > 0.0) || local_delta < opts.delta * 1e-3 {
                 out.stats.refused_gap += 1;
                 continue;
+            }
+            if local_delta < opts.delta {
+                out.stats.tightened_by_gap += 1;
             }
         }
         let mut committed: Option<(Vec3, Vec<[u32; 3]>, f64)> = None;
@@ -699,6 +727,16 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                         continue;
                     }
                     if triangles_meet_at(*g, out.faces[other as usize], &at) {
+                        if std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() && out.stats.refused_intersection < 3 {
+                            let o = out.faces[other as usize];
+                            let (lg, lo) = (label, out.labels[other as usize]);
+                            eprintln!(
+                                "[EFF-HIT] u {u} v {v} new {g:?} {:?} label {lg} | other {other} {o:?} {:?} label {lo} | shared {}",
+                                g.map(&at),
+                                o.map(&at),
+                                g.iter().filter(|x| o.contains(x)).count()
+                            );
+                        }
                         hit = true;
                         break 'faces;
                     }
@@ -711,7 +749,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
             // Two-sided certificate against the immutable reference.
             let mut verdict = Certificate::Accept;
             for g in &new_faces {
-                let c = certify_triangle(pts_new(*g), &targets, opts.delta, opts.certificate_budget);
+                let c = certify_triangle(pts_new(*g), &targets, local_delta, opts.certificate_budget);
                 if c != Certificate::Accept {
                     verdict = c;
                     break;
@@ -721,7 +759,7 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
                 let mut near: Vec<[Vec3; 3]> = new_faces.iter().map(|g| pts_new(*g)).collect();
                 near.extend(collar.iter().map(|f| pts_new(out.faces[*f as usize])));
                 for t in &targets {
-                    let c = certify_triangle(*t, &near, opts.delta, opts.certificate_budget);
+                    let c = certify_triangle(*t, &near, local_delta, opts.certificate_budget);
                     if c != Certificate::Accept {
                         verdict = c;
                         break;
@@ -909,7 +947,23 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_within_reach_locks_the_neighbourhood() {
+    fn coplanar_neighbours_sharing_a_corner_do_not_meet() {
+        let v = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.6, 0.6, 0.0),
+            Vec3::new(0.2, 0.2, 0.0),
+        ];
+        // Side by side in the plane z = 0, sharing corner 1 and nothing else.
+        assert!(!triangles_meet([0, 1, 2], [1, 3, 4], &v));
+        // Sharing corner 1 but reaching into the other's interior.
+        assert!(triangles_meet([0, 1, 2], [1, 3, 5], &v));
+    }
+
+    #[test]
+    fn a_wall_within_reach_tightens_the_bound() {
         let (v, f) = soup("data/fixtures/meshgen/acceptance/a1_sphere.stl");
         let centre = v.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a.add(*p)).scale(1.0 / v.len() as f64);
         let radius = v.iter().map(|p| norm(p.sub(centre))).fold(0.0f64, f64::max);
@@ -928,13 +982,19 @@ mod tests {
         let (verts, faces, labels) = pair(0.97);
         let close = simplify(&verts, &faces, &labels, &EffectiveOptions { delta, ..Default::default() });
         assert!(radius * 0.03 < 10.0 * delta);
-        assert_eq!(close.stats.collapses, 0, "{:?}", close.stats);
-        assert!(close.stats.refused_gap > 0);
+        // Every collapse there is held to a tenth of the gap, so the walls keep at least 80 % of it.
+        assert!(close.stats.collapses == 0 || close.stats.tightened_by_gap > 0, "{:?}", close.stats);
+        let side = |label: u32| -> Vec<[Vec3; 3]> {
+            close.faces.iter().zip(&close.labels).filter(|(_, l)| **l == label).map(|(t, _)| t.map(|x| close.vertices[x as usize])).collect()
+        };
+        let (outer, inner) = (side(1), side(2));
+        let gap = inner.iter().flat_map(|a| outer.iter().map(move |b| triangle_distance(*a, *b))).fold(f64::INFINITY, f64::min);
+        assert!(gap >= 0.8 * radius * 0.03 * 0.99, "gap {gap} of {}", radius * 0.03);
         // Gap 0.5 R: far beyond reach, so both spheres simplify.
         eprintln!("[EFF-TEST] far case");
         let (verts, faces, labels) = pair(0.5);
         let far = simplify(&verts, &faces, &labels, &EffectiveOptions { delta, ..Default::default() });
-        assert!(far.stats.collapses > 0 && far.stats.refused_gap == 0, "{:?}", far.stats);
+        assert!(far.stats.collapses > 0 && far.stats.refused_gap == 0 && far.stats.tightened_by_gap == 0, "{:?}", far.stats);
     }
 
     #[test]
