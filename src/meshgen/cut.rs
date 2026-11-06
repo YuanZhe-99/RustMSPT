@@ -5779,8 +5779,10 @@ fn plc_attempt(
                         && regions.iter().all(|r| *r == regions[0])
                     {
                         eprintln!(
-                            "[ONE-PIECE] cell {} corners {:?}",
+                            "[ONE-PIECE] cell {} why {:?} caps {:?} corners {:?}",
                             HULL_CELL.with(|c| c.get()),
+                            crate::meshgen::cdt::LAST_SPLIT.with(|c| c.get()),
+                            caps.iter().map(|c| c.len()).collect::<Vec<_>>(),
                             corners
                         );
                     }
