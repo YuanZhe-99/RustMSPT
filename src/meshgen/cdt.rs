@@ -4457,6 +4457,14 @@ fn improve_dihedral(
             protected_edges.insert(key_of(facet[slot], facet[(slot + 1) % facet.len()]));
         }
     }
+    // Plan LS-7: a candidate's verdict reads only the tets at its own nodes, so a rejection stands
+    // until a kept move touches one of them. `stamp` is the number of kept moves when each node's
+    // tets last changed; a rejection taken after `c` moves is reused while every node's stamp is
+    // still at most `c`. The maps are only looked up, never iterated.
+    let mut stamp = vec![0u32; points.len()];
+    let mut kept_moves = 0u32;
+    let mut face_rejected: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+    let mut edge_rejected: std::collections::HashMap<[u32; 2], u32> = std::collections::HashMap::new();
     for _round in 0..rounds {
         // Each face with the number of tets carrying it, in key order (a sorted run-length count:
         // the same pairs, in the same order, a map would give).
@@ -4526,6 +4534,13 @@ fn improve_dihedral(
             if *count != 2 || on_facet(face) {
                 continue;
             }
+            if face_rejected
+                .get(face)
+                .is_some_and(|c| face.iter().all(|n| stamp[*n as usize] <= *c))
+            {
+                continue;
+            }
+            face_rejected.insert(*face, kept_moves);
             let carriers: smallvec::SmallVec<[usize; 2]> = tets_at(face[0])
                 .iter()
                 .copied()
@@ -4551,6 +4566,18 @@ fn improve_dihedral(
             let Some(added) = flip_two_three_local(&tets, &carriers, points, *face) else { continue };
             let after = kept.min(worst_of(&added, &pick));
             if after > before {
+                kept_moves += 1;
+                for at in carriers.iter() {
+                    for n in tets[*at] {
+                        stamp[n as usize] = kept_moves;
+                    }
+                }
+                for t in &added {
+                    for n in t {
+                        stamp[*n as usize] = kept_moves;
+                    }
+                }
+                face_rejected.remove(face);
                 tets = replace_tets(&tets, &carriers, added);
                 moved = true;
                 break;
@@ -4573,6 +4600,13 @@ fn improve_dihedral(
             if hull_edges.contains(edge) || protected_edges.contains(edge) {
                 continue;
             }
+            if edge_rejected
+                .get(edge)
+                .is_some_and(|c| edge.iter().all(|n| stamp[*n as usize] <= *c))
+            {
+                continue;
+            }
+            edge_rejected.insert(*edge, kept_moves);
             let fan: Vec<usize> = tets_at(edge[0])
                 .iter()
                 .copied()
@@ -4593,6 +4627,18 @@ fn improve_dihedral(
             let Ok(added) = remove_edge_local(&tets, &fan, points, *edge) else { continue };
             let after = kept.min(worst_of(&added, &pick));
             if after > before {
+                kept_moves += 1;
+                for at in fan.iter() {
+                    for n in tets[*at] {
+                        stamp[n as usize] = kept_moves;
+                    }
+                }
+                for t in &added {
+                    for n in t {
+                        stamp[*n as usize] = kept_moves;
+                    }
+                }
+                edge_rejected.remove(edge);
                 tets = replace_tets(&tets, &fan, added);
                 moved = true;
                 break;
