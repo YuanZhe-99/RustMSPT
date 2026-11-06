@@ -77,7 +77,7 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `SizingCriterion` / `SizingSource` | `src/meshgen/sizing.rs:335/351` | 产出该尺寸约束的 §10.6 准则，以及约束本身。 |
 | `SizingOptions` / `beta` / `lfs_floor` | `src/meshgen/sizing.rs:363/410/429` | 尺寸场输入；Lipschitz 常数 `grading - 1`；低于该下限的分离量不算间隙。 |
 | `curvature_sources` / `feature_sources` / `curve_sources` / `collect_geometry_sources` | `src/meshgen/sizing.rs:504/605/677` | 与状态无关的准则，读自条件化输入曲面。 |
-| `gap_sources` | `src/meshgen/sizing.rs:815` | 状态相关的 LFS 源：每个体网格 S3 采样取 `t / gap_cells`。 |
+| `gap_sources` | `src/meshgen/sizing.rs:815` | 状态相关的 LFS 源：每个体网格 S3 采样取 `t / gap_cells`。 **自 2026-11-05 起流水线不再调用**（owner 决定，修订 D-10(a)，计划 LS-0）：§7.4 按胞内曲面片段网格化之后，跨间隙加密不再带来表面精度，反而使大案例单元数翻倍。函数及其测试保留，用于耦合研究。 |
 | `SizingLookup` / `eval` / `eval_box` | `src/meshgen/sizing.rs:969/1067/1083` | 梯度场；点求值与盒上精确最小值。 |
 | `SizingLeaf` / `SizingStats` / `SizingField` / `locate` / `sample` | `src/meshgen/sizing.rs:1156/1164/1182/1220/1248` | 背景八叉树、构建报告与点定位。 |
 | `build_sizing_field` | `src/meshgen/sizing.rs:1416` | 每层一趟并行细化八叉树，直至每个叶子都解析该场。 |
@@ -86,7 +86,7 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `FREUDENTHAL` / `CellTemplate` | `src/meshgen/lattice.rs:54/493` | 冻结的 6-tet Kuhn 表，以及叶子采用了哪类模板。 |
 | `balance_octree` / `balance_violation` | `src/meshgen/lattice.rs:156/286` | 强（面+边+顶点）2:1 平衡，以及对该性质的直接检验。 |
 | `Lattice` / `LatticeStats` / `LatticeOptions` | `src/meshgen/lattice.rs:520/502/531` | 四面体化晶格、其构建报告与四面体预算。 |
-| `build_lattice` / `build_lattice_with_splits` | `src/meshgen/lattice.rs:611/616` | 以五四面体棋盘格（普通叶子，Rule T5 面；rev 1.7）与扇形模板对平衡八叉树作四面体化。 |
+| `build_lattice` / `build_lattice_with_splits` | `src/meshgen/lattice.rs:611/616` | 每个轴上的最后一个节点精确写成 `SizingField::domain_max`（当算出的外包与其相差在 1e-9 以内时），因此下游按精确相等判断的盒面测试能认出它在盒面上（a12 的 z = 0.6 曾算成 0.6000000000000001，S7 把顶面节点拉离了盒面，计划 LS-4）。以五四面体棋盘格（普通叶子，Rule T5 面；rev 1.7）与扇形模板对平衡八叉树作四面体化。 |
 | `lattice_to_doc` | `src/meshgen/lattice.rs:837` | 将晶格编码为 `s05_lattice` 快照 VTU。 |
 | `Side` / `Provenance` / `OwnershipRecord` | `src/meshgen/classify.rs:60/68/82` | 四面体相对构件的内外侧、条目来源与稀疏记录。 |
 | `resolve` | `src/meshgen/classify.rs:180` | 冻结的标签规则（SPEC_meshgen_geometry §9.1）。 |
@@ -402,7 +402,7 @@ IntersectionWedge  <=>  触及接触面集  且  t_r < t_sheet < t_max
 | `Feature` | S1 特征曲线的每个内部顶点 | 同一弦长规则作用于曲线转折角 |
 | `Corner` | 每个 S1 角点与交汇点 | 其最短关联特征段长 |
 | `Curve` | 每条锁定曲线：尖锐棱边、S2 交线、边缘、非流形边 | `h_max / curve_cells`，沿曲线按该间距采样 |
-| `Gap` | 每个承载了保持体网格 S3 采样的壁面 | `t / gap_cells`，即跨间隙所需单元数——覆盖整个间隙**层**，而非仅采样点 |
+| `Gap`（**自 2026-11-05 起流水线不再使用**，见 `gap_sources`） | 每个承载了保持体网格 S3 采样的壁面 | `t / gap_cells`，即跨间隙所需单元数——覆盖整个间隙**层**，而非仅采样点 |
 
 三条排除规则与准则本身同等重要：
 

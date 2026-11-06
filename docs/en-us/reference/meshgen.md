@@ -120,7 +120,7 @@ the shape. `s08_cut` is the first snapshot that fits the input.
 | `SizingCriterion` / `SizingSource` | `src/meshgen/sizing.rs:335/351` | Which §10.6 criterion produced a sizing constraint, and the constraint itself. |
 | `SizingOptions` / `beta` / `lfs_floor` | `src/meshgen/sizing.rs:363/410/429` | Sizing-field inputs; the Lipschitz constant `grading - 1`; the floor below which a separation is not a gap. |
 | `curvature_sources` / `feature_sources` / `curve_sources` / `collect_geometry_sources` | `src/meshgen/sizing.rs:504/605/677` | The regime-independent criteria, read on the conditioned input surface. |
-| `gap_sources` | `src/meshgen/sizing.rs:815` | Regime-aware LFS sources: `t / gap_cells` per volumetric S3 sample. |
+| `gap_sources` | `src/meshgen/sizing.rs:815` | Regime-aware LFS sources: `t / gap_cells` per volumetric S3 sample. **Not called by the pipeline since 2026-11-05** (owner decision, D-10(a) revised, plan LS-0): with §7.4 meshing a cell from its own fragment, refining across gaps bought no surface fidelity and doubled the large cases. Kept, with its tests, for the coupling study. |
 | `SizingLookup` / `eval` / `eval_box` | `src/meshgen/sizing.rs:969/1067/1083` | The graded field; point evaluation and the exact minimum over a box. |
 | `SizingLeaf` / `SizingStats` / `SizingField` / `locate` / `sample` | `src/meshgen/sizing.rs:1156/1164/1182/1220/1248` | The background octree, its build report, and point location. |
 | `build_sizing_field` | `src/meshgen/sizing.rs:1416` | Refine the octree one parallel level at a time until every leaf resolves the field. |
@@ -129,7 +129,7 @@ the shape. `s08_cut` is the first snapshot that fits the input.
 | `FREUDENTHAL` / `CellTemplate` | `src/meshgen/lattice.rs:54/493` | The frozen 6-tet Kuhn table, and which template a leaf took. |
 | `balance_octree` / `balance_violation` | `src/meshgen/lattice.rs:156/286` | Strong (face+edge+vertex) 2:1 balance, and a direct check of the property. |
 | `Lattice` / `LatticeStats` / `LatticeOptions` | `src/meshgen/lattice.rs:520/502/531` | The tetrahedralized lattice, its build report, and the tet budget. |
-| `build_lattice` / `build_lattice_with_splits` | `src/meshgen/lattice.rs:611/616` | Tetrahedralize a balanced octree with the 5-tet checkerboard (plain leaves, Rule T5 faces; rev 1.7) and fan templates. |
+| `build_lattice` / `build_lattice_with_splits` | `src/meshgen/lattice.rs:611/616` | The last node on each axis is written as `SizingField::domain_max` exactly (when the computed hull is within 1e-9 of it), so box-face tests downstream - exact equalities - see it on the box (a12's z = 0.6 had come out 0.6000000000000001 and S7 moved a top-face node off the box, plan LS-4). Tetrahedralize a balanced octree with the 5-tet checkerboard (plain leaves, Rule T5 faces; rev 1.7) and fan templates. |
 | `lattice_to_doc` | `src/meshgen/lattice.rs:837` | Encode the lattice as the `s05_lattice` snapshot VTU. |
 | `Side` / `Provenance` / `OwnershipRecord` | `src/meshgen/classify.rs:60/68/82` | A tet's side of a component, the entry's origin, and the sparse record. |
 | `resolve` | `src/meshgen/classify.rs:180` | The frozen label rule (SPEC_meshgen_geometry §9.1). |
@@ -911,7 +911,7 @@ result; G4-2 balances the octree and tetrahedralizes it.
 | `Feature` | every interior vertex of an S1 feature curve | the same chord rule applied to the curve's turn angle |
 | `Corner` | every S1 corner and junction | its shortest incident feature segment |
 | `Curve` | every locked curve: sharp edges, S2 intersection curves, rims, non-manifold edges | `h_max / curve_cells`, sampled along the curve at that spacing |
-| `Gap` | every wall face carrying an S3 sample that stays volumetric | `t / gap_cells` - enough elements across the gap - over a **cover** of the gap slab, not at the sample point |
+| `Gap` (**not used by the pipeline since 2026-11-05**, see `gap_sources`) | every wall face carrying an S3 sample that stays volumetric | `t / gap_cells` - enough elements across the gap - over a **cover** of the gap slab, not at the sample point |
 
 Three exclusions carry as much weight as the rules themselves:
 

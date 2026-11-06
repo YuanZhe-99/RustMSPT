@@ -6,11 +6,11 @@ use crate::io::vtu::VtuEncoding;
 use smallvec::SmallVec;
 use crate::meshgen::features::{detect_features, features_to_doc_with_components};
 use crate::meshgen::gapfield::{
-    compute_gap_field, gapfield_to_doc, thin_context, GapFieldOptions, Regime, SkipReason,
+    compute_gap_field, gapfield_to_doc, thin_context, GapFieldOptions, Regime,
 };
 use crate::meshgen::sizing::{
     build_sizing_field, collect_geometry_sources, couple_gap_and_sizing, curve_sources,
-    gap_sources, sizing_to_doc, CouplingOptions, LockReason, SizingConstraint, SizingCriterion,
+    sizing_to_doc, CouplingOptions, LockReason, SizingConstraint, SizingCriterion,
     SizingLookup, SizingOptions, SizingSource,
 };
 use crate::meshgen::classify::{Side, 
@@ -878,29 +878,15 @@ impl Pipeline for MeshGenPipeline {
             }
         }
 
+        // **The gap field no longer refines the mesh** (owner decision 2026-11-05, D-10(a) revised;
+        // plan LS-0). `gap_sources` asked for `t / gap_cells` across every measured gap so that a
+        // lattice vertex would land inside it - which is how S8 was offered a cut before §7.4 meshed
+        // a cell from its own surface fragment. With §7.4 that refinement buys nothing: dropping it
+        // halves the big cases (a9 3.09 M -> 1.81 M tets, p1 3.10 M -> 1.56 M, a8 1.24 M -> 0.62 M),
+        // turns a7a's `[V13]` FAIL into PASS and moves no check status on the 27-case matrix. The
+        // gap field itself is unchanged: S3's regions still decide the thin regimes S8b meshes.
         let mut sources = geometry_sources;
-        let lfs_sources = gap_sources(&clipped, &gap_field, &effective_regimes, &sizing_options);
-        let n_lfs = lfs_sources.len();
-        // A `Speck`/`IntersectionWedge` region is declined AND suppressed as an LFS source
-        // (see `gap_sources`); say how much of the field that removed, so a coarse result
-        // near a declined region is attributable rather than mysterious.
-        let n_lfs_suppressed: usize = gap_field
-            .regions
-            .iter()
-            .filter(|region| {
-                matches!(
-                    region.skip,
-                    Some(SkipReason::Speck) | Some(SkipReason::Undersampled)
-                )
-            })
-            .map(|region| region.samples.len())
-            .sum();
-        if n_lfs_suppressed > 0 {
-            println!(
-                "[S4/G4-1] LFS suppressed: {n_lfs_suppressed} sample(s) in regions declined as speck or intersection wedge"
-            );
-        }
-        sources.extend(lfs_sources);
+        let n_lfs = 0usize;
 
         // --- S4 field -> S5 lattice -> S6 classify -> S7 snap, under invariant K1's
         // refine-and-retry (SPEC_meshgen_geometry.md §5.1).

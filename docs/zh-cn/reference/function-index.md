@@ -700,7 +700,7 @@
 | `curvature_sources` | 网格生成 | `src/meshgen/sizing.rs:523` | 在条件化输入曲面的光滑内部边上产出弦差曲率源。 |
 | `feature_sources` | 网格生成 | `src/meshgen/sizing.rs:632` | 特征曲线转折源，外加每个 S1 角点/交汇点一个（最短关联段）。 |
 | `collect_geometry_sources` | 网格生成 | `src/meshgen/sizing.rs:777` | 曲率源与特征源合为一个规范有序列表。 |
-| `gap_sources` | 网格生成 | `src/meshgen/sizing.rs:815` | 状态相关的局部特征尺寸源：对每个保持体网格的 S3 采样取 `t / gap_cells`。 |
+| `gap_sources` | 网格生成 | `src/meshgen/sizing.rs:815` | 状态相关的局部特征尺寸源：对每个保持体网格的 S3 采样取 `t / gap_cells`。 自 2026-11-05 起流水线不再调用（owner 决定，修订 D-10(a)，计划 LS-0）。 |
 | `SizingLookup` / `SizingLookup::build` / `eval` / `eval_box` | 网格生成 | `src/meshgen/sizing.rs:969/987/1067/1083` | 由构造即 Lipschitz 的梯度场 `min_s (h_s + beta*dist)`；点求值与盒上精确最小值。 |
 | `SizingLeaf` / `SizingStats` / `SizingField` | 网格生成 | `src/meshgen/sizing.rs:1156/1164/1182` | 单个八叉树叶子、构建的预算/范围报告，以及背景八叉树本身。 |
 | `SizingField::locate` / `SizingField::sample` | 网格生成 | `src/meshgen/sizing.rs:1220/1248` | 定位包含某点的叶子（每层一次二分查找）并读取其尺寸。 |

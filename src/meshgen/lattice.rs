@@ -286,6 +286,7 @@ pub fn balance_octree(field: &SizingField) -> (SizingField, usize) {
             origin: field.origin,
             root_size: field.root_size,
             scale: field.scale,
+            domain_max: field.domain_max,
             max_level: field.max_level,
             leaves: out,
             stats,
@@ -766,13 +767,36 @@ pub fn build_lattice_with_splits(
 
     let unit = field.root_size / (1u64 << (max_level + 1)) as f64;
     let unit = Vec3::new(unit * field.scale.x, unit * field.scale.y, unit * field.scale.z);
+    // **The last node on each axis IS the domain's upper face** (plan LS-4). The product rounds
+    // where the extent is not dyadic, and S7's box constraint and the box-face tag are exact
+    // equalities: a12's top-face nodes came out at 0.6000000000000001, read as interior, and S7
+    // pulled one 1.5e-3 off the box - 143 boundary leaks. Written only when the computed hull
+    // lies within 1e-9 of the configured face, so a lattice that does not reach it is untouched.
+    let hull_index = node_index.iter().fold([0u64; 3], |acc, p| {
+        [acc[0].max(p[0] as u64), acc[1].max(p[1] as u64), acc[2].max(p[2] as u64)]
+    });
+    let face_at = |axis: usize, origin: f64, unit: f64, max: f64| -> Option<f64> {
+        let computed = origin + hull_index[axis] as f64 * unit;
+        ((computed - max).abs() <= 1.0e-9 * (max - origin).abs().max(f64::MIN_POSITIVE)).then_some(max)
+    };
+    let top = [
+        face_at(0, field.origin.x, unit.x, field.domain_max.x),
+        face_at(1, field.origin.y, unit.y, field.domain_max.y),
+        face_at(2, field.origin.z, unit.z, field.domain_max.z),
+    ];
+    let coordinate = |axis: usize, index: u64, origin: f64, unit: f64| -> f64 {
+        match top[axis] {
+            Some(max) if index == hull_index[axis] => max,
+            _ => origin + index as f64 * unit,
+        }
+    };
     let nodes: Vec<Vec3> = node_index
         .par_iter()
         .map(|point| {
             Vec3::new(
-                field.origin.x + point[0] as f64 * unit.x,
-                field.origin.y + point[1] as f64 * unit.y,
-                field.origin.z + point[2] as f64 * unit.z,
+                coordinate(0, point[0] as u64, field.origin.x, unit.x),
+                coordinate(1, point[1] as u64, field.origin.y, unit.y),
+                coordinate(2, point[2] as u64, field.origin.z, unit.z),
             )
         })
         .collect();

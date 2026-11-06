@@ -1390,6 +1390,11 @@ pub struct SizingField {
     /// subtree cut drops everything outside it, and the lattice's hull IS the domain box, so no
     /// stage ever has to trim a tet. `(1, 1, 1)` on a cube or a stated count that fits.
     pub scale: Vec3,
+    /// The domain box's upper corner, exactly as configured. The lattice's hull is the domain box,
+    /// but `origin + index * unit` rounds wherever an extent is not dyadic (a12's z = 0.6 came out
+    /// 0.6000000000000001), and every box-face test downstream is an exact equality - so the
+    /// lattice writes this value for its last node on each axis (plan LS-4).
+    pub domain_max: Vec3,
     pub max_level: u32,
     pub leaves: Vec<SizingLeaf>,
     pub stats: SizingStats,
@@ -1641,6 +1646,7 @@ pub fn build_sizing_field(lookup: &SizingLookup, options: &SizingOptions) -> Siz
         origin: options.domain_min,
         root_size,
         scale,
+        domain_max: options.domain_max,
         max_level,
         leaves,
         stats,

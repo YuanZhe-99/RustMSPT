@@ -700,7 +700,7 @@ Master index of every documented function, struct, enum, and constant across `sr
 | `curvature_sources` | Mesh Generation | `src/meshgen/sizing.rs:523` | Chord-error curvature sources over the smooth interior edges of the conditioned input surface. |
 | `feature_sources` | Mesh Generation | `src/meshgen/sizing.rs:632` | Feature-curve turn sources plus one per S1 corner/junction (shortest incident segment). |
 | `collect_geometry_sources` | Mesh Generation | `src/meshgen/sizing.rs:777` | Curvature + feature sources in one canonically ordered list. |
-| `gap_sources` | Mesh Generation | `src/meshgen/sizing.rs:815` | Regime-aware local-feature-size sources: `t / gap_cells` for every S3 sample that stays volumetric. |
+| `gap_sources` | Mesh Generation | `src/meshgen/sizing.rs:815` | Regime-aware local-feature-size sources: `t / gap_cells` for every S3 sample that stays volumetric. Not called by the pipeline since 2026-11-05 (owner decision, D-10(a) revised, plan LS-0). |
 | `SizingLookup` / `SizingLookup::build` / `eval` / `eval_box` | Mesh Generation | `src/meshgen/sizing.rs:969/987/1067/1083` | The graded field `min_s (h_s + beta*dist)`, Lipschitz by construction; point evaluation and the exact minimum over a box. |
 | `SizingLeaf` / `SizingStats` / `SizingField` | Mesh Generation | `src/meshgen/sizing.rs:1156/1164/1182` | One octree leaf, the build's budgets/extents report, and the background octree itself. |
 | `SizingField::locate` / `SizingField::sample` | Mesh Generation | `src/meshgen/sizing.rs:1220/1248` | Locate the leaf containing a point (binary search per level), and read its size. |
