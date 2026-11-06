@@ -6073,7 +6073,7 @@ fn check_v13(
     if envelope {
         let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
         check_envelope(view, &boundary, surfaces, &per_component, delta, &mut s, cap);
-        check_effective(view, &boundary, owners, effective, &mut s, cap);
+        check_effective(view, &boundary, owners, effective, gates.interface_on_surface_frac, &mut s, cap);
     }
     export.extend(boundary.iter().map(|f| FaceFidelity {
         nodes: f.nodes,
@@ -6188,7 +6188,7 @@ fn check_reference(view: &MeshView, eff: &EffectiveInput, s: &mut VerifySection,
 //   `G_eff` (numerics §6A `δ_move = 0`) and S8 cuts facets coplanar within the quantum as one plane
 //   (a1: 55 faces bent across such a crease by up to that width while every corner was 7e-9 from
 //   it), so a face farther off is evidence S3-S9 meshed something else.
-fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<[i64; 3], Vec<usize>>, effective: Option<&EffectiveInput>, s: &mut VerifySection, cap: usize) {
+fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<[i64; 3], Vec<usize>>, effective: Option<&EffectiveInput>, on_frac: f64, s: &mut VerifySection, cap: usize) {
     use crate::meshgen::effective_surface::{certify_triangle, Certificate};
     use rayon::prelude::*;
     let named: Vec<u8> = match view.doc.field_data.iter().find(|a| a.name == "EffectiveSurfaceSha256").map(|a| &a.data) {
@@ -6214,12 +6214,18 @@ fn check_effective(view: &MeshView, boundary: &[BoundaryFace], owners: &HashMap<
     // the diagonal.
     let tol = field_f64(view.doc, "EffectiveWeld").first().copied().filter(|w| *w > 0.0).map(|q| 2.0 * q).unwrap_or(1e-6 * view.diag);
     s.metric("effective_tolerance", tol);
-    let pad = Vec3::new(tol, tol, tol);
     let pts = &view.doc.points;
+    // "On" is as wide here as it is for the exact profile's containment test: the larger of 2q and
+    // `interface_on_surface_frac` of the face's own longest edge. With 2q alone this check was
+    // stricter than exact P3 itself - a7a's mesh, identical to the exact profile's (nothing was
+    // simplified), failed 37 faces bent 1e-4 that the exact test accepts.
     let answers: Vec<Certificate> = boundary
         .par_iter()
         .map(|f| {
             let t = [pts[f.nodes[0]], pts[f.nodes[1]], pts[f.nodes[2]]];
+            let longest = [t[1].sub(t[0]), t[2].sub(t[1]), t[0].sub(t[2])].iter().map(|d| d.dot(*d).sqrt()).fold(0.0f64, f64::max);
+            let tol = tol.max(on_frac * longest);
+            let pad = Vec3::new(tol, tol, tol);
             let lo = Vec3::new(t[0].x.min(t[1].x).min(t[2].x), t[0].y.min(t[1].y).min(t[2].y), t[0].z.min(t[1].z).min(t[2].z));
             let hi = Vec3::new(t[0].x.max(t[1].x).max(t[2].x), t[0].y.max(t[1].y).max(t[2].y), t[0].z.max(t[1].z).max(t[2].z));
             // A verification budget, not a per-candidate one: this runs once per face, and a face
@@ -6424,7 +6430,9 @@ fn check_envelope(
             for piece in &pieces {
                 let (lo, hi) = bounds(piece);
                 let targets = boundary_index[*x].within(lo, hi);
-                let c = match certify_triangle(*piece, &targets, delta, 4096) {
+                // A verification budget: an input facet far larger than the mesh's faces (a7a's plate,
+                // 0.56 across against faces of 0.01) must be split down to their size to be covered.
+                let c = match certify_triangle(*piece, &targets, delta, 1 << 20) {
                     Certificate::Accept => 0,
                     Certificate::Reject => 1,
                     Certificate::Unknown => 2,
