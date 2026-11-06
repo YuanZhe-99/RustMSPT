@@ -49,7 +49,7 @@ CONFIG = """meshgen:
     feature_angle_deg: 45.0
     grading: 2.0
     gap_cells: 4.0
-    curve_cells: 2.0
+    curve_cells: 1.0
   gaps:
     t_layer_factor: 1.0
     t_sheet_factor: 0.2

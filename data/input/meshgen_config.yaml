@@ -30,7 +30,7 @@ meshgen:
     gap_cells: 4.0          # elements across a gap that stays volumetric; must be >= 4 (P-4.2: below
                             # four, no lattice vertex lands inside the gap and its boundary is a
                             # staircase of uncut lattice faces - measured, not a preference)
-    curve_cells: 2.0        # h_max / this along every locked curve (sharp edge, S2
+    curve_cells: 1.0        # h_max / this along every locked curve (sharp edge, S2
                             # intersection curve, rim, non-manifold edge). The chord
                             # rules cannot see these - a cube edge is straight and two
                             # crossing surfaces do not bend - so without this nothing

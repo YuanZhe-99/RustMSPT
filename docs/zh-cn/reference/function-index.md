@@ -612,6 +612,7 @@
 | `construct_three_triangle_intersection` | 网格工具 | `src/meshgen/predicates.rs:631` | 冻结局部坐标 C2 Cramer 构造，升级时以 DD 完整重建。 |
 | `orient3d` | 网格工具 | `src/meshgen/predicates.rs:843` | 符号精确四面体定向；全项目唯一对 robust 相反约定取负之处。 |
 | `tet_signed_volume` / `orient3d_sign_test` | 网格工具 | `src/meshgen/predicates.rs:708/713` | 有符号四面体体积与单位四面体约定夹具。 |
+| `input_forced_tets` | 网格工具 | `src/meshgen/verify.rs` | 决定 D-7：只在“声明曲线边且两侧为界面面”处低于二面角下限的四面体及其强迫角；`[V4]` 报告而不计入门限。 |
 | `TetQuality` / `tet_quality` | 网格工具 | `src/meshgen/predicates.rs:729/748` | [V4] 体积、纵横比/半径比、二面角、缩放雅可比与高度指标。 |
 | `node_key` | 网格工具 | `src/meshgen/predicates.rs:1012` | 量化整数节点键；键相同代表一个网格尺度节点。 |
 | `RepairActionType` | 网格工具 | `src/meshgen/surface.rs:18` | S0 修复动作类型（焊接、退化丢弃、重复合并、针孔、定向、补洞）。 |
@@ -733,9 +734,10 @@
 | `face_on_facet_plane` | 网格生成 | `src/meshgen/cdt.rs:4462` | 网格面是否位于约束小面上：每个顶点要么是小面自身顶点且在小面带宽内，要么是其他节点且在 `tol` 内。带宽只覆盖小面自身被吸附的顶点；把它扩展到其他节点会让贴着弯折小面的薄片也算作覆盖（a8 单元 507267 覆盖率读成 1.416）。用于覆盖检查、`regions_by_constraint` 与界面归属。 |
 | `PointClassifier::restrict_to_active` | 网格生成 | `src/meshgen/classify.rs:679` | S6 之后让 `triangles_of` 只返回界定材料的面（S6 的 `active_face`），内外判定仍使用全部面。S8 的面迹与碎片裁剪不再沿自相交组分内部被埋没的面切割：门控 a8 贴面比例 98.455 → 98.796 %，四面体数 −5.8 %，链接多边形拒绝 733 → 263。 |
 | `merge_coplanar_convex` | 网格生成 | `src/meshgen/cdt.rs:6118` | 把每个组分中相邻的共面三角形（顶点在种子平面的焊接量子以内、法向相差 0.8° 以内）合并成凸多边形；不跨越其他组分共用的边、被三个以上三角形共用的边，也不在并集不再凸时合并。S8 的面迹与碎片裁剪使用这些多边形，因此 STL 矩形的对角线不再是网格约束（M-5.2）。 |
-| `improve_doc` | 网格生成 | `src/meshgen/improve.rs:725` | S9（M-5.4）：在第 8 阶段契约文档上，对不达标四面体（AR ≥ 10 或二面角 < 10°）收缩短边、在同一材料内做 3-2/2-3 翻转、并在约束平面内光顺节点——只在几何不动的地方进行：节点只能在其标签面所在的至多两个平面内滑动（平面，或输入三角化的折痕）、在盒面内滑动、沿直的曲线边移动，否则固定。每一步都保持四面体为正、星形最差 AR 严格变好、每个面至多被两个四面体共享，且“材料不同”等价于“面带标签”。各操作串行、全网格扫描并行（`Mesh::bad_list`，按四面体缓存），结果确定。会重写点、单元、点/单元数组以及面标签表（两侧单元重新计算）。 |
+| `improve_doc` | 网格生成 | `src/meshgen/improve.rs:725` | S9（M-5.4）：在第 8 阶段契约文档上，对不达标四面体（AR ≥ 10 或二面角 < 10°）收缩短边、在同一材料内做 3-2/2-3 翻转、并在约束平面内光顺节点——只在几何不动的地方进行：节点只能在其标签面所在的至多两个平面内滑动（平面，或输入三角化的折痕）、在盒面内滑动、沿直的曲线边移动，否则固定。每一步都保持四面体为正、星形最差 AR 严格变好、每个面至多被两个四面体共享，且“材料不同”等价于“面带标签”。搜索按顺序串行进行；其移动在遍历前并行求方案（`Mesh::plan_*`，未被先前移动触及的候选直接取用），整网格扫描并行（`Mesh::bad_list`，按四面体缓存）；任何线程数下逐字节相同。会重写点、单元、点/单元数组以及面标签表（两侧单元重新计算）。 |
 | `ImproveOptions` / `ImproveStats` | 网格生成 | `src/meshgen/improve.rs:26` | S9 的目标（默认为业主的 FEM 门槛：AR < 10、二面角 ≥ 10°，六轮；`weld` 为文档单位下的焊接量子——流水线传入 `0.1 eps`——限定 `try_unfold` 的共面判断）与计数（收缩、翻转、节点移动、前后的四面体数与不达标数、最差 AR）。 |
 | `aspect_ratio` / `min_dihedral_deg` | 网格生成 | `src/meshgen/improve.rs:59` | 门槛使用的度量：最长边除以最短高并归一到正四面体为 1（Abaqus 约定），以及以度为单位的最小二面角。 |
+| `Mesh::plan_*` / `apply_*` / `dirty` | 网格生成 | `src/meshgen/improve.rs` | S9 的并行评估（计划 LS-7，业主 2026-11-06“能并行就并行”）。每种移动拆成只读的 `plan_collapse` / `plan_flip32` / `plan_flip23` / `plan_smooth`（以及按候选的 `plan_collapse_tet` / `plan_flip_tet`）与 `apply_*`。每一轮先并行为所有候选求方案，再按串行顺序遍历：四个节点都未被本轮先前移动标为 `dirty` 的候选直接取用方案，其余当场重新评估。每次应用都标记其评估受影响的节点（被改写或删除的四面体、被移动的标记面、曲线邻点，节点移动时还有其邻点），因此结果与串行搜索逐字节相同，与线程数无关（a3/a8/a9/p1 已核对）。设置 `RUSTMSPT_S9_DIAG` 时各轮仍串行，使拒绝计数与串行搜索一致。 |
 | `Mesh::bad_list` | 网格生成 | `src/meshgen/improve.rs` | 未达标的存活四面体及其 AR，按下标升序。每个四面体槽缓存其 AR 与门槛判定；对槽节点或节点位置的每次写入都会把受影响的四面体标为过期，只重算过期的槽（并行计算、按下标收集），所以列表与全量扫描相同。a8 的 S9 10.2 -> 6.5 s。`RUSTMSPT_TIME_STAGES` 还会打印 `[S9-TIME] move <kind>` 的耗时、尝试与成功次数。 |
 | `PointClassifier::hidden_by_precedence` | 网格生成 | `src/meshgen/classify.rs` | 点是否位于另一个优先级严格更高（优先级数字更小，R-A4）的实体内部——那里给定实体的曲面不活动，其内外侧不起作用（同优先级互不遮挡，R-A3）。面片切分扇的侧判定在这些点上返回 None：a3r 的球穿过立方体，角点在立方体内的边界三角形曾被判为“跨越曲面但其上没有节点”——这正是 a3r 全部 74 个整胞扇的原因；现在为 0，曲面贴合 99.31 -> 99.9955 %，`[V5]` WARN -> PASS。 |
 | `orient3d_f32_certified / UNIT_ROUNDOFF_F32` | 网格生成 | `src/meshgen/predicates.rs` | 数值规范 §6.1 的证书 G1：按 f32 GPU 内核的算法、在由 f64 转换而来的坐标上求值，并带 rev 1.4 的转换误差项（MG-09，D-13）：当 |det32| > c_flt32·perm32 + C 时返回原始 f64 点的符号 Some(sign)，否则 None（交给 CPU 精确路径）。M-7 内核将以它为参照测试；MG-09 在其下为不确定，20 万个近共面模糊测试没有证出错误符号。 |

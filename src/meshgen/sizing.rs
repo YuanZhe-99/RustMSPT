@@ -415,7 +415,7 @@ impl Default for SizingOptions {
             feature_angle_deg: 45.0,
             grading: 2.0,
             gap_cells: 4.0,
-            curve_cells: 2.0,
+            curve_cells: 1.0,
             eps: 1.0e-4,
             lfs_points_per_face: 4096,
             lfs_max_sources: 2_000_000,

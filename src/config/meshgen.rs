@@ -759,10 +759,13 @@ fn default_grading() -> f64 {
     2.0
 }
 
-// AI-FUNC-SUMMARY: Serde default for sizing.curve_cells; returns 2.0, one octree level below h_max along every locked curve; side effects: none.
-// Notes: 1.0 disables the criterion (it asks for `h_max`, which the ambient size already meets).
+// AI-FUNC-SUMMARY: Serde default for sizing.curve_cells; returns 1.0, which disables the curve criterion; side effects: none.
+// Notes: 1.0 asks for `h_max`, which the ambient size already meets. Owner decision D-14
+//   (2026-11-06): since §7.4 recovers locked curves from the cell's own fragments, refining toward
+//   them bought nothing on the matrix (-7 % tets, a16 `[V13]` FAIL -> PASS, rotated contacts' cover
+//   +0.5 points; a12 cont% -0.005 points). 2.0 asks for one octree level below `h_max`.
 fn default_curve_cells() -> f64 {
-    2.0
+    1.0
 }
 
 // AI-FUNC-SUMMARY: Serde default for sizing.gap_cells; returns 4.0 elements across a volumetric gap; side effects: none.

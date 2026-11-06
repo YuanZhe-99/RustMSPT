@@ -132,9 +132,10 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `face_on_facet_plane` | `src/meshgen/cdt.rs:4462` | 网格面是否位于某个约束面片上：每个顶点要么是该面片带宽内的面片顶点，要么是 `tol` 以内的其他节点。带宽只覆盖面片自身被吸附过的顶点；把它扩展到其他节点时，曾把沿弯折面片躺着的薄片算作覆盖该面片（a8 单元 507267 读出 1.416 的覆盖率）。供覆盖检查、`regions_by_constraint` 与界面归属使用。 |
 | `PointClassifier::restrict_to_active` | `src/meshgen/classify.rs:679` | S6 之后，使 `triangles_of` 只返回围住材料的面（S6 的 `active_face`），而内部测试仍保留所有面。S8 的面迹线和碎片裁剪不再沿埋在自相交构件自身并集内部的面切割：门控 a8 曲面贴合 98.455 -> 98.796 %，四面体 -5.8 %，链接多边形拒绝 733 -> 263。 |
 | `merge_coplanar_convex` | `src/meshgen/cdt.rs:6118` | 把每个构件中共面的相邻三角形（顶点距种子平面在焊接量子以内、法向相差在 0.8 度以内）合并为凸多边形；绝不跨越另一构件使用的边、绝不跨越被三个及以上三角形使用的边，也不在并集不再为凸时合并。这些就是 S8 追踪和裁剪的面片，因此 STL 矩形的对角线不再是网格约束（M-5.2）。 |
-| `improve_doc` | `src/meshgen/improve.rs:725` | S9（M-5.4）：在阶段 8 的契约文档上，收缩坏四面体（AR >= 10 或二面角 < 10 度）的短边，在同一材料内部做 3-2/2-3 翻转，并在约束平面内光顺节点——只在几何不移动的地方：节点可以在其带标签面所在的至多两个平面内滑动（一个平面，或输入自身三角化的一条折痕），在其盒平面内滑动，以及沿直的曲线边滑动；否则固定。每一步都保持四面体为正、星形的最差 AR 严格变好、每个面至多属于两个四面体，并保持“材料不同”等价于“面带标签”。移动是串行的，整网格扫描是并行的（`Mesh::bad_list`，按四面体缓存）；确定性。重写点、单元、逐点/逐单元数组以及面标签表（重新计算侧单元）。 |
+| `improve_doc` | `src/meshgen/improve.rs:725` | S9（M-5.4）：在阶段 8 的契约文档上，收缩坏四面体（AR >= 10 或二面角 < 10 度）的短边，在同一材料内部做 3-2/2-3 翻转，并在约束平面内光顺节点——只在几何不移动的地方：节点可以在其带标签面所在的至多两个平面内滑动（一个平面，或输入自身三角化的一条折痕），在其盒平面内滑动，以及沿直的曲线边滑动；否则固定。每一步都保持四面体为正、星形的最差 AR 严格变好、每个面至多属于两个四面体，并保持“材料不同”等价于“面带标签”。搜索按顺序串行进行；其移动在遍历前并行求方案（`Mesh::plan_*`，未被先前移动触及的候选直接取用），整网格扫描并行（`Mesh::bad_list`，按四面体缓存）；任何线程数下逐字节相同。重写点、单元、逐点/逐单元数组以及面标签表（重新计算侧单元）。 |
 | `ImproveOptions` / `ImproveStats` | `src/meshgen/improve.rs:26` | S9 的目标（默认为业主的 FEM 门槛：AR < 10、二面角 >= 10 度、六趟；`weld` 是以文档单位表示的焊接量子——流水线传入 `0.1 eps`——它界定 `try_unfold` 的共面判定）及其计数（收缩、翻转、节点移动、前后的四面体与坏四面体数、最差 AR）。 |
 | `aspect_ratio` / `min_dihedral_deg` | `src/meshgen/improve.rs:59` | 门槛的度量：最长边除以最短高，并缩放使正四面体读数为 1（Abaqus 约定），以及以度为单位的最小二面角。 |
+| `Mesh::plan_*` / `apply_*` / `dirty` | `src/meshgen/improve.rs` | S9 的并行评估（计划 LS-7，业主 2026-11-06“能并行就并行”）。每种移动拆成只读的 `plan_collapse` / `plan_flip32` / `plan_flip23` / `plan_smooth`（以及按候选的 `plan_collapse_tet` / `plan_flip_tet`）与 `apply_*`。每一轮先并行为所有候选求方案，再按串行顺序遍历：四个节点都未被本轮先前移动标为 `dirty` 的候选直接取用方案，其余当场重新评估。每次应用都标记其评估受影响的节点（被改写或删除的四面体、被移动的标记面、曲线邻点，节点移动时还有其邻点），因此结果与串行搜索逐字节相同，与线程数无关（a3/a8/a9/p1 已核对）。设置 `RUSTMSPT_S9_DIAG` 时各轮仍串行，使拒绝计数与串行搜索一致。 |
 | `Mesh::bad_list` | `src/meshgen/improve.rs` | 未达标的存活四面体及其 AR，按下标升序。每个四面体槽缓存其 AR 与门槛判定；对槽节点或节点位置的每次写入都会把受影响的四面体标为过期，只重算过期的槽（并行计算、按下标收集），所以列表与全量扫描相同。a8 的 S9 10.2 -> 6.5 s。`RUSTMSPT_TIME_STAGES` 还会打印 `[S9-TIME] move <kind>` 的耗时、尝试与成功次数。 |
 | `curve_pierce_points_grouped` | `src/meshgen/cut.rs` | 对所有锁定曲线只遍历一次晶格的 `curve_pierce_points`；每个命中带曲线下标，排序、共边重复剔除和先到先得映射按曲线分别执行，所以每张表与单曲线调用相同。取代了逐曲线遍历晶格（a8：972 条曲线，S8 中 68 s -> 0.15 s）。 |
 | `region_records` | `src/meshgen/cut.rs` | §7.4 网格化单元的 §7.5：每个子区域一条归属记录，在其最大四面体处采样（并列取下标小者）。是单元的纯函数，所以 S8 在串行组装前并行计算所有网格化单元的记录（a8 组装 16 -> 5.8 s）。 |
@@ -254,7 +255,7 @@ meshgen:
 
 | 块 | 字段 | 默认值 |
 |---|---|---|
-| `sizing` | `h_max_frac` / `h_min_frac` / `chord_error_frac` / `feature_angle_deg` / `grading` / `gap_cells` / `curve_cells` | `0.05` / `0.002` / `0.2` / `45.0` / `2.0` / `4.0` / `2.0` |
+| `sizing` | `h_max_frac` / `h_min_frac` / `chord_error_frac` / `feature_angle_deg` / `grading` / `gap_cells` / `curve_cells` | `0.05` / `0.002` / `0.2` / `45.0` / `2.0` / `4.0` / `1.0` |
 | `gaps` | `t_layer_factor` / `t_sheet_factor` / `confidence_min` | `1.0` / `0.2` / `0.9` |
 | `envelope` | `eps_frac` | `1.0e-4` |
 | `repair.level` / `coincidence` / `fem_profile` / `determinism` | - | `conservative` / `merge` / `implicit` / `strict` |

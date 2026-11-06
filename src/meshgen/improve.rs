@@ -9,7 +9,9 @@
 //! through `u` is straight there with `uv` one of its edges. Each collapse must keep every tet
 //! positively oriented, make the worst aspect ratio of `u`'s star strictly better, leave no face on
 //! three tets, and keep "this face separates two materials or partitions" equal to "this face is
-//! tagged". Serial and in a fixed order, so R-P2 holds by construction.
+//! tagged". The search is the serial one in a fixed order; each pass evaluates its candidates in
+//! parallel first and re-evaluates serially only a candidate an earlier move in the pass touched
+//! (`Mesh::dirty`), so the result is the serial search's on any thread count (R-P2).
 
 use crate::io::vtu::{ArrayData, DataArray, VtuDoc};
 use crate::meshgen::predicates::orient3d;
@@ -166,7 +168,16 @@ struct Mesh {
     approx: Option<Approx>,
     /// Print-only (`RUSTMSPT_S9_DIAG`): how often each refusal site fired, keyed by source line
     /// (9xx: the guards of `try_unfold`, in order).
-    refusals: std::cell::RefCell<BTreeMap<usize, usize>>,
+    refusals: std::sync::Mutex<BTreeMap<usize, usize>>,
+    /// `RUSTMSPT_S9_DIAG` is set: refusals are counted (and every move is evaluated serially, so
+    /// the counts are those of the serial search).
+    diag: bool,
+    /// Per node: whether a move applied since the last `clear_dirty` changed anything a move
+    /// evaluated at that node reads (its star, its tagged faces, its curve edges, a neighbour's
+    /// position). The speculative passes trust a result computed before the batch only where
+    /// every node of the candidate is still clean.
+    dirty: Vec<bool>,
+    dirty_list: Vec<u32>,
     /// `ImproveOptions::weld`, at least `tol`: the coplanarity bound of `try_unfold`.
     weld: f64,
     /// Per tet slot: its aspect ratio and whether it misses the gate, valid where `fresh` is set.
@@ -177,6 +188,11 @@ struct Mesh {
 }
 
 const BOX_BASE: u32 = u32::MAX - 16;
+
+/// Candidates S9 evaluates in parallel at a time before walking them in order. Only moves applied
+/// inside the chunk can make a precomputed answer stale, so a smaller chunk re-evaluates less
+/// serially and a larger one amortises the fork/join; the result is the serial search's either way.
+const SPECULATION_CHUNK: usize = 4096;
 
 // AI-FUNC-SUMMARY: Closest point to `p` on triangle (a, b, c) (Ericson's region test); returns Vec3; side effects: none.
 fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
@@ -281,9 +297,37 @@ struct Approx {
     by_surface: BTreeMap<u32, InputSurface>,
 }
 
+/// A collapse `plan_collapse` has checked and `apply_collapse` carries out.
+struct CollapsePlan {
+    u: u32,
+    v: u32,
+    gone: Vec<u32>,
+    keep: Vec<u32>,
+    new_tets: Vec<[u32; 4]>,
+    remapped_faces: Vec<(usize, [u32; 3])>,
+}
+
+// AI-FUNC-SUMMARY: The six edges of a tet as (squared length, low node, high node), shortest first, ties by node ids; returns Vec; side effects: none.
+fn shortest_edges(mesh: &Mesh, tet: [u32; 4]) -> Vec<(f64, u32, u32)> {
+    let mut edges: Vec<(f64, u32, u32)> = Vec::with_capacity(6);
+    for a in 0..4 {
+        for b in (a + 1)..4 {
+            let (x, y) = (tet[a].min(tet[b]), tet[a].max(tet[b]));
+            let d = mesh.points[y as usize].sub(mesh.points[x as usize]);
+            edges.push((d.dot(d), x, y));
+        }
+    }
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    edges
+}
+
 impl Mesh {
     fn refused(&self, line: usize) {
-        *self.refusals.borrow_mut().entry(line).or_insert(0) += 1;
+        if self.diag {
+            if let Ok(mut map) = self.refusals.lock() {
+                *map.entry(line).or_insert(0) += 1;
+            }
+        }
     }
 
     fn tet_points(&self, t: [u32; 4]) -> [Vec3; 4] {
@@ -295,6 +339,28 @@ impl Mesh {
         if let Some(f) = self.fresh.get_mut(slot as usize) {
             *f = false;
         }
+    }
+
+    // AI-FUNC-SUMMARY: Mark a node as changed since the last `clear_dirty`; returns nothing; side effects: sets `dirty[x]`.
+    fn mark(&mut self, x: u32) {
+        if let Some(d) = self.dirty.get_mut(x as usize) {
+            if !*d {
+                *d = true;
+                self.dirty_list.push(x);
+            }
+        }
+    }
+
+    // AI-FUNC-SUMMARY: Start a speculative batch: every node clean again; returns nothing; side effects: resets `dirty`.
+    fn clear_dirty(&mut self) {
+        for x in std::mem::take(&mut self.dirty_list) {
+            self.dirty[x as usize] = false;
+        }
+    }
+
+    // AI-FUNC-SUMMARY: Whether every node of `t` is unchanged since the batch began; returns bool; side effects: none.
+    fn clean(&self, t: [u32; 4]) -> bool {
+        t.iter().all(|x| !self.dirty[*x as usize])
     }
 
     // AI-FUNC-SUMMARY:
@@ -553,15 +619,15 @@ impl Mesh {
 
     // Move u towards the mean of its neighbours (within its constraint planes) when that makes the
     // worst aspect ratio of its star strictly better and keeps every tet positive by a margin.
-    fn try_smooth(&mut self, u: u32) -> bool {
-        let Some((normals, smooth)) = self.constraint_planes(u) else { return false };
+    fn plan_smooth(&self, u: u32) -> Option<Vec3> {
+        let Some((normals, smooth)) = self.constraint_planes(u) else { return None };
         let star: Vec<u32> = self.node_tets[u as usize]
             .iter()
             .copied()
             .filter(|t| self.alive[*t as usize])
             .collect();
         if star.is_empty() {
-            return false;
+            return None;
         }
         let mut neighbours: BTreeSet<u32> = BTreeSet::new();
         for t in &star {
@@ -584,7 +650,7 @@ impl Mesh {
                 .filter(|x| *x != u)
                 .collect();
             if neighbours.is_empty() {
-                return false;
+                return None;
             }
         }
         let mut mean = Vec3::new(0.0, 0.0, 0.0);
@@ -592,7 +658,7 @@ impl Mesh {
             mean = mean.add(self.points[*x as usize]);
         }
         let mean = mean.scale(1.0 / neighbours.len() as f64);
-        let Some(step) = Self::project(&normals, mean.sub(origin)) else { return false };
+        let Some(step) = Self::project(&normals, mean.sub(origin)) else { return None };
         let onto_surface = |mesh: &Mesh, q: Vec3| -> Option<Vec3> {
             let Some(s) = smooth else { return Some(q) };
             let approx = mesh.approx.as_ref()?;
@@ -624,7 +690,7 @@ impl Mesh {
             }
             Some(worst)
         };
-        let Some(before) = worst_at(self, origin) else { return false };
+        let Some(before) = worst_at(self, origin) else { return None };
         let mut best: Option<(f64, Vec3)> = None;
         for fraction in [1.0, 0.5, 0.25] {
             let Some(q) = onto_surface(self, origin.add(step.scale(fraction))) else { continue };
@@ -634,19 +700,40 @@ impl Mesh {
                 }
             }
         }
-        match best {
-            Some((_, q)) => {
-                self.points[u as usize] = q;
-                for t in &self.node_tets[u as usize] {
-                    if let Some(f) = self.fresh.get_mut(*t as usize) {
-                        *f = false;
-                    }
-                }
+        best.map(|(_, q)| q)
+    }
+
+    // AI-FUNC-SUMMARY: Move node `u` to `q` (a result of `plan_smooth`); returns nothing; side effects: moves the point, stales its star, marks `u` and every node whose evaluation reads its position dirty.
+    fn apply_smooth(&mut self, u: u32, q: Vec3) {
+        self.points[u as usize] = q;
+        let star: Vec<u32> = self.node_tets[u as usize].clone();
+        for t in &star {
+            if let Some(f) = self.fresh.get_mut(*t as usize) {
+                *f = false;
+            }
+            for x in self.tets[*t as usize] {
+                self.mark(x);
+            }
+        }
+        let faces: Vec<u32> = self.node_faces[u as usize].clone();
+        for f in faces {
+            for x in self.faces[f as usize] {
+                self.mark(x);
+            }
+        }
+        self.mark(u);
+    }
+
+    fn try_smooth(&mut self, u: u32) -> bool {
+        match self.plan_smooth(u) {
+            Some(q) => {
+                self.apply_smooth(u, q);
                 true
             }
             None => false,
         }
     }
+
 
     fn oriented(&self, t: [u32; 4]) -> Option<([u32; 4], f64)> {
         let p = self.tet_points(t);
@@ -667,10 +754,10 @@ impl Mesh {
     // Replace the tets `old` (all alive, one material) by `new` when the new ones are valid, fill
     // exactly the same volume, and make the worst aspect ratio strictly better. Interior only:
     // the caller has checked that every face removed is untagged.
-    fn replace(&mut self, old: &[u32], new: &[[u32; 4]]) -> bool {
+    fn plan_replace(&self, old: &[u32], new: &[[u32; 4]]) -> Option<Vec<[u32; 4]>> {
         let material = self.material[old[0] as usize];
         if old.iter().any(|t| self.material[*t as usize] != material) {
-            return false;
+            return None;
         }
         let mut before_volume = 0.0;
         let mut before_worst = 0.0f64;
@@ -687,16 +774,22 @@ impl Mesh {
             // centroid can sit between a chord and the curved surface it approximates and read as
             // the wrong material (a3: two such slivers, `[V5]` PASS -> WARN). Flips may not make one.
             if t.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
-                return false;
+                return None;
             }
-            let Some((o, v)) = self.oriented(*t) else { return false };
+            let Some((o, v)) = self.oriented(*t) else { return None };
             after_volume += v;
             after_worst = after_worst.max(aspect_ratio(self.tet_points(o)));
             made.push(o);
         }
         if (after_volume - before_volume).abs() > 1.0e-10 * before_volume || after_worst >= before_worst {
-            return false;
+            return None;
         }
+        Some(made)
+    }
+
+    // AI-FUNC-SUMMARY: Replace tets `old` by `made` (a result of `plan_replace`); returns nothing; side effects: rewrites slots and stars, marks every node of the old tets dirty.
+    fn apply_replace(&mut self, old: &[u32], made: Vec<[u32; 4]>) {
+        let material = self.material[old[0] as usize];
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for t in old {
             touched.extend(self.tets[*t as usize]);
@@ -729,19 +822,32 @@ impl Mesh {
         for slot in slots.iter().skip(made.len()) {
             self.alive[*slot as usize] = false;
         }
-        true
+        for x in touched {
+            self.mark(x);
+        }
     }
 
     // 3-2: an interior edge with exactly three tets around it, none of its faces tagged, not a
     // curve edge, becomes the two tets on the triangle of its three ring nodes.
     fn try_flip32(&mut self, a: u32, b: u32) -> bool {
+        match self.plan_flip32(a, b) {
+            Some((ring, made)) => {
+                self.apply_replace(&ring, made);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // AI-FUNC-SUMMARY: `try_flip32` without applying; returns (the ring, the new tets) or None; side effects: none.
+    fn plan_flip32(&self, a: u32, b: u32) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
         let key = if a < b { [a, b] } else { [b, a] };
         if self.curve_edges.contains_key(&key) {
-            return false;
+            return None;
         }
         let ring = self.tets_with(&[a, b]);
         if ring.len() != 3 {
-            return false;
+            return None;
         }
         let mut others: BTreeSet<u32> = BTreeSet::new();
         for t in &ring {
@@ -752,21 +858,22 @@ impl Mesh {
             }
         }
         if others.len() != 3 {
-            return false;
+            return None;
         }
         let o: Vec<u32> = others.into_iter().collect();
         for x in &o {
             if self.face_index.contains_key(&sorted3([a, b, *x])) {
-                return false;
+                return None;
             }
         }
         // The ring must close: each face (a, b, x) is shared by two of the three tets.
         for x in &o {
             if ring.iter().filter(|t| self.tets[**t as usize].contains(x)).count() != 2 {
-                return false;
+                return None;
             }
         }
-        self.replace(&ring, &[[o[0], o[1], o[2], a], [o[0], o[1], o[2], b]])
+        let made = self.plan_replace(&ring, &[[o[0], o[1], o[2], a], [o[0], o[1], o[2], b]])?;
+        Some((ring, made))
     }
 
     // A flat tet lying IN a tagged surface is a fold: the material side carries the quad (a, b, c, d)
@@ -866,6 +973,10 @@ impl Mesh {
         }
         // Apply: the two material tets take the other diagonal, the flat tet goes, the tagged
         // records move with their winding (normal sense) kept.
+        for x in tet.iter().chain(self.tets[x1 as usize].iter()).chain(self.tets[x2 as usize].iter()).copied().collect::<Vec<u32>>() {
+            self.mark(x);
+        }
+        self.mark(q);
         for x in tet {
             self.node_tets[x as usize].retain(|y| *y != t);
         }
@@ -904,23 +1015,102 @@ impl Mesh {
     // 2-3: an untagged interior face shared by two tets of one material becomes three tets
     // around the segment joining the two apexes.
     fn try_flip23(&mut self, f: [u32; 3]) -> bool {
+        match self.plan_flip23(f) {
+            Some((pair, made)) => {
+                self.apply_replace(&pair, made);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // AI-FUNC-SUMMARY: `try_flip23` without applying; returns (the pair, the new tets) or None; side effects: none.
+    fn plan_flip23(&self, f: [u32; 3]) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
         if self.face_index.contains_key(&sorted3(f)) {
-            return false;
+            return None;
         }
         let pair = self.tets_with(&f);
         if pair.len() != 2 {
-            return false;
+            return None;
         }
         let apex = |t: u32| self.tets[t as usize].iter().copied().find(|x| !f.contains(x));
-        let (Some(d), Some(e)) = (apex(pair[0]), apex(pair[1])) else { return false };
+        let (Some(d), Some(e)) = (apex(pair[0]), apex(pair[1])) else { return None };
         let [a, b, c] = f;
-        self.replace(&pair, &[[a, b, d, e], [b, c, d, e], [c, a, d, e]])
+        let made = self.plan_replace(&pair, &[[a, b, d, e], [b, c, d, e], [c, a, d, e]])?;
+        Some((pair, made))
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: The flip pass's search for one bad tet, without applying: 3-2 on its edges, then 2-3 on its faces (the fold `try_unfold` is not included - it runs for real first).
+    // Inputs: the tet slot and the gate.
+    // Returns: (the tets replaced, the new tets) of the first flip that passes, or None.
+    // Side effects: None.
+    fn plan_flip_tet(&self, t: u32, opts: &ImproveOptions) -> Option<(Vec<u32>, Vec<[u32; 4]>)> {
+        if !self.alive[t as usize] {
+            return None;
+        }
+        let tet = self.tets[t as usize];
+        if !self.bad(tet, opts) {
+            return None;
+        }
+        for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            if let Some(found) = self.plan_flip32(tet[i], tet[j]) {
+                return Some(found);
+            }
+        }
+        for slots in TET_FACES {
+            if let Some(found) = self.plan_flip23([tet[slots[0]], tet[slots[1]], tet[slots[2]]]) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: The collapse pass's search for one bad tet, without applying: its three shortest edges, each both ways.
+    // Inputs: the tet slot and the gate.
+    // Returns: the first collapse that passes, or None.
+    // Side effects: None.
+    fn plan_collapse_tet(&self, t: u32, opts: &ImproveOptions) -> Option<CollapsePlan> {
+        if !self.alive[t as usize] {
+            return None;
+        }
+        let tet = self.tets[t as usize];
+        if !self.bad(tet, opts) {
+            return None;
+        }
+        for (_, x, y) in shortest_edges(self, tet).into_iter().take(3) {
+            for (u, v) in [(x, y), (y, x)] {
+                if let Some(plan) = self.plan_collapse(u, v) {
+                    return Some(plan);
+                }
+            }
+        }
+        None
     }
 
     // Try to collapse u onto v; apply it and return true when every check passes.
     fn try_collapse(&mut self, u: u32, v: u32) -> bool {
+        match self.plan_collapse(u, v) {
+            Some(plan) => {
+                self.apply_collapse(plan);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Every check of collapsing `u` onto `v`, without applying it.
+    // Inputs: the two nodes.
+    // Returns: the plan `apply_collapse` carries out, or None.
+    // Side effects: counts the refusal under `RUSTMSPT_S9_DIAG`.
+    // Notes: Reads the stars and tagged faces of `u` and `v`, the curve edges at `u` and the
+    //   positions of their neighbours - exactly what an applied move marks dirty at those nodes,
+    //   which is what makes a plan computed before a batch reusable at a clean candidate.
+    fn plan_collapse(&self, u: u32, v: u32) -> Option<CollapsePlan> {
         if !self.allowed(u, v) {
-            { self.refused(268); return false; }
+            { self.refused(268); return None; }
         }
         let star: Vec<u32> = self.node_tets[u as usize]
             .iter()
@@ -930,7 +1120,7 @@ impl Mesh {
         let (gone, keep): (Vec<u32>, Vec<u32>) =
             star.iter().partition(|t| self.tets[**t as usize].contains(&v));
         if gone.is_empty() {
-            { self.refused(278); return false; }
+            { self.refused(278); return None; }
         }
         let old_worst = star
             .iter()
@@ -956,13 +1146,13 @@ impl Mesh {
             // Positive, and by more than a node moving within `tol` could undo (the written file
             // is denormalised, so a tet a few ULP from flat comes out inverted).
             if orient3d(p[0], p[1], p[2], p[3]) <= longest * self.tol {
-                { self.refused(304); return false; }
+                { self.refused(304); return None; }
             }
             new_worst = new_worst.max(aspect_ratio(p));
             new_tets.push(n);
         }
         if new_worst >= old_worst {
-            { self.refused(310); return false; }
+            { self.refused(310); return None; }
         }
         // No duplicate tet, no face on three tets, and every face through v that separates two
         // materials (or partitions) is a tagged face after the collapse - and vice versa.
@@ -974,7 +1164,7 @@ impl Mesh {
             .collect();
         let existing: BTreeSet<[u32; 4]> = around_v.iter().map(|t| sorted4(self.tets[*t as usize])).collect();
         if new_tets.iter().any(|n| existing.contains(&sorted4(*n))) {
-            { self.refused(322); return false; }
+            { self.refused(322); return None; }
         }
         // Tagged faces after the collapse: u's faces remapped, those carrying both u and v gone.
         let mut tagged_after: BTreeSet<[u32; 3]> = BTreeSet::new();
@@ -995,15 +1185,15 @@ impl Mesh {
             let n1 = b.sub(a).cross(c.sub(a));
             let n2 = b2.sub(a2).cross(c2.sub(a2));
             if n1.dot(n2) <= 0.0 || n2.dot(n2).sqrt() <= self.tol * self.tol {
-                { self.refused(343); return false; }
+                { self.refused(343); return None; }
             }
             if self.smooth_at(u, self.face_surface[f])
                 && !self.face_within(self.face_surface[f], [a2, b2, c2])
             {
-                return false;
+                return None;
             }
             if self.face_index.contains_key(&sorted3(g)) {
-                { self.refused(346); return false; }
+                { self.refused(346); return None; }
             }
             tagged_after.insert(sorted3(g));
             remapped_faces.push((f, g));
@@ -1036,21 +1226,21 @@ impl Mesh {
         }
         for (face, list) in &owners {
             if list.len() > 2 {
-                { self.refused(379); return false; }
+                { self.refused(379); return None; }
             }
             if list.len() == 2 {
                 if list[0].2 * list[1].2 >= 0.0 {
-                    { self.refused(383); return false; }
+                    { self.refused(383); return None; }
                 }
                 let differs = list[0].0 != list[1].0 || list[0].1 != list[1].1;
                 if differs != tagged_after.contains(face) {
-                    { self.refused(387); return false; }
+                    { self.refused(387); return None; }
                 }
             } else {
                 // One owner: the face is on the mesh boundary, which is the domain box; a tagged
                 // face there would be half an interface.
                 if tagged_after.contains(face) {
-                    { self.refused(393); return false; }
+                    { self.refused(393); return None; }
                 }
                 let on_box = (0..3).any(|k| {
                     let c = |n: u32| {
@@ -1060,11 +1250,39 @@ impl Mesh {
                     (c(face[0]) - c(face[1])).abs() <= self.tol && (c(face[0]) - c(face[2])).abs() <= self.tol
                 });
                 if !on_box {
-                    { self.refused(403); return false; }
+                    { self.refused(403); return None; }
                 }
             }
         }
-        // Apply.
+        Some(CollapsePlan { u, v, gone, keep, new_tets, remapped_faces })
+    }
+
+    // AI-FUNC-SUMMARY: Carry out a `plan_collapse` result; returns true; side effects: kills, rewrites and re-stars tets, moves tagged faces and curve edges onto `v`, marks every node whose evaluation the change affects dirty.
+    fn apply_collapse(&mut self, plan: CollapsePlan) -> bool {
+        let CollapsePlan { u, v, gone, keep, new_tets, remapped_faces } = plan;
+        for t in gone.iter().chain(keep.iter()) {
+            for x in self.tets[*t as usize] {
+                self.mark(x);
+            }
+        }
+        for (f, g) in &remapped_faces {
+            for x in self.faces[*f] {
+                self.mark(x);
+            }
+            if g[0] != u32::MAX {
+                for x in g {
+                    self.mark(*x);
+                }
+            }
+        }
+        if !self.curve_ids[u as usize].is_empty() {
+            for (e, _) in self.curve_edges.iter().filter(|(e, _)| e.contains(&u)).map(|(e, c)| (*e, *c)).collect::<Vec<_>>() {
+                self.mark(e[0]);
+                self.mark(e[1]);
+            }
+        }
+        self.mark(u);
+        self.mark(v);
         for t in &gone {
             self.alive[*t as usize] = false;
         }
@@ -1122,8 +1340,10 @@ impl Mesh {
 // Side effects: rewrites the document's points, cells, per-point and per-cell arrays and the
 //   face-tag tables (side elements recomputed from the geometry; orientations carried, since a
 //   collapse never flips a face).
-// Notes: Serial, deterministic order (bad tets by worst aspect ratio, ties by index; edges by
-//   length, ties by node ids). Nodes on curved surfaces never move (their faces are not coplanar);
+// Notes: The serial search in a deterministic order (bad tets by worst aspect ratio, ties by index;
+//   edges by length, ties by node ids), each pass's moves evaluated in parallel beforehand and
+//   reused wherever no earlier move of the pass touched the candidate's nodes - byte-identical to
+//   evaluating them one by one. Nodes on curved surfaces never move (their faces are not coplanar);
 //   letting them slide within a tolerance is M-4.5b's optional approximate mode.
 pub fn improve_doc(doc: &mut VtuDoc, opts: &ImproveOptions) -> ImproveStats {
     improve_doc_with(doc, opts, None)
@@ -1189,7 +1409,10 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
         curve_edges: BTreeMap::new(),
         tol: 1.0e-9 * diag,
         weld: opts.weld.max(1.0e-9 * diag),
-        refusals: std::cell::RefCell::new(BTreeMap::new()),
+        refusals: std::sync::Mutex::new(BTreeMap::new()),
+        diag: std::env::var_os("RUSTMSPT_S9_DIAG").is_some(),
+        dirty: vec![false; n],
+        dirty_list: Vec::new(),
         approx: None,
         quality: Vec::new(),
         fresh: Vec::new(),
@@ -1352,27 +1575,43 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             ok
         }};
     }
+    // Each pass evaluates every candidate's move in parallel against the mesh as it stands, then
+    // walks the candidates in the serial order: a candidate none of whose nodes an earlier move
+    // in the walk has touched takes its precomputed answer, any other is re-evaluated on the spot.
+    // That is exactly the serial search, so the result does not depend on the thread count
+    // (R-P2). Under `RUSTMSPT_S9_DIAG` every move is evaluated serially, so its refusal counts
+    // are the serial search's.
+    let speculate = !mesh.diag;
     for _ in 0..opts.max_passes {
         let mut order: Vec<(f64, u32)> = mesh.bad_list(opts);
         order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut done = 0usize;
-        for (_, t) in order {
+        let mut planned: Vec<Option<CollapsePlan>> = Vec::new();
+        let (mut chunk_start, mut chunk_end) = (0usize, 0usize);
+        for k in 0..order.len() {
+            let t = order[k].1;
+            if speculate && k >= chunk_end {
+                (chunk_start, chunk_end) = (k, (k + SPECULATION_CHUNK).min(order.len()));
+                mesh.clear_dirty();
+                let shared = &mesh;
+                planned = order[chunk_start..chunk_end].par_iter().map(|(_, t)| shared.plan_collapse_tet(*t, opts)).collect();
+            }
             if !mesh.alive[t as usize] {
                 continue;
             }
             let tet = mesh.tets[t as usize];
+            if speculate && mesh.clean(tet) {
+                if let Some(plan) = planned[k - chunk_start].take() {
+                    mesh.apply_collapse(plan);
+                    move_count[0][1] += 1;
+                    done += 1;
+                }
+                continue;
+            }
             if !mesh.bad(tet, opts) {
                 continue;
             }
-            let mut edges: Vec<(f64, u32, u32)> = Vec::with_capacity(6);
-            for a in 0..4 {
-                for b in (a + 1)..4 {
-                    let (x, y) = (tet[a].min(tet[b]), tet[a].max(tet[b]));
-                    let d = mesh.points[y as usize].sub(mesh.points[x as usize]);
-                    edges.push((d.dot(d), x, y));
-                }
-            }
-            edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            let edges = shortest_edges(&mesh, tet);
             'edge: for (_, x, y) in edges.into_iter().take(3) {
                 for (u, v) in [(x, y), (y, x)] {
                     if timed!(0, mesh.try_collapse(u, v)) {
@@ -1382,11 +1621,21 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 }
             }
         }
+        lap("collapse-walk");
         // Then flip around what is still bad: 3-2 on its edges, 2-3 on its faces.
         let mut flipped = 0usize;
         let bad_now: Vec<u32> =
             mesh.bad_list(opts).into_iter().map(|(_, t)| t).collect();
-        for t in bad_now {
+        let mut planned: Vec<Option<(Vec<u32>, Vec<[u32; 4]>)>> = Vec::new();
+        let (mut chunk_start, mut chunk_end) = (0usize, 0usize);
+        for k in 0..bad_now.len() {
+            let t = bad_now[k];
+            if speculate && k >= chunk_end {
+                (chunk_start, chunk_end) = (k, (k + SPECULATION_CHUNK).min(bad_now.len()));
+                mesh.clear_dirty();
+                let shared = &mesh;
+                planned = bad_now[chunk_start..chunk_end].par_iter().map(|t| shared.plan_flip_tet(*t, opts)).collect();
+            }
             if !mesh.alive[t as usize] {
                 continue;
             }
@@ -1395,6 +1644,15 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 continue;
             }
             let mut done_here = timed!(1, mesh.try_unfold(t, mesh.tol));
+            if !done_here && speculate && mesh.clean(tet) {
+                if let Some((old, made)) = planned[k - chunk_start].take() {
+                    mesh.apply_replace(&old, made);
+                    move_count[2][1] += 1;
+                    done_here = true;
+                }
+                flipped += usize::from(done_here);
+                continue;
+            }
             for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
                 if done_here {
                     break;
@@ -1422,7 +1680,25 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             nodes.extend(mesh.tets[t as usize].iter().copied());
         }
         let mut moved = 0usize;
-        for u in nodes {
+        let nodes: Vec<u32> = nodes.into_iter().collect();
+        let mut planned: Vec<Option<Vec3>> = Vec::new();
+        let (mut chunk_start, mut chunk_end) = (0usize, 0usize);
+        for k in 0..nodes.len() {
+            let u = nodes[k];
+            if speculate && k >= chunk_end {
+                (chunk_start, chunk_end) = (k, (k + SPECULATION_CHUNK).min(nodes.len()));
+                mesh.clear_dirty();
+                let shared = &mesh;
+                planned = nodes[chunk_start..chunk_end].par_iter().map(|u| shared.plan_smooth(*u)).collect();
+            }
+            if speculate && !mesh.dirty[u as usize] {
+                if let Some(q) = planned[k - chunk_start].take() {
+                    mesh.apply_smooth(u, q);
+                    move_count[4][1] += 1;
+                    moved += 1;
+                }
+                continue;
+            }
             moved += usize::from(timed!(4, mesh.try_smooth(u)));
         }
         lap("smooth");
@@ -1455,7 +1731,7 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 approx.tol
             );
         }
-        println!("[S9-DIAG] refusals by improve.rs line: {:?}", mesh.refusals.borrow());
+        println!("[S9-DIAG] refusals by improve.rs line: {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
     }
     // Last, the folds that are flat only to the weld quantum (a float32 input's inclined plane is
     // flat to ~1e-7, which `tol` refuses). Not inside the passes: the moved tags are then

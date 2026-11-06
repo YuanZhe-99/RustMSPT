@@ -1708,7 +1708,8 @@ fn check_v4(
     let low_cos = gates.low_dihedral_deg.to_radians().cos();
     let floor_cos = gates.min_dihedral_deg.to_radians().cos();
     let mut below_floor = 0usize;
-    for q in quality {
+    let mut below_floor_tets: Vec<usize> = Vec::new();
+    for (i, q) in quality.iter().enumerate() {
         worst_ar = worst_ar.max(q.aspect_ratio);
         min_dihedral = min_dihedral.min(q.min_dihedral_deg);
         max_dihedral = max_dihedral.max(q.max_dihedral_deg);
@@ -1721,8 +1722,12 @@ fn check_v4(
         }
         if q.max_dihedral_cos > floor_cos {
             below_floor += 1;
+            below_floor_tets.push(i);
         }
     }
+    // Decision D-7: an angle the input forces is reported, not gated.
+    let forced = input_forced_tets(view, &below_floor_tets, gates.min_dihedral_deg);
+    let below_floor = below_floor - forced.len();
 
     let mut order: Vec<usize> = (0..quality.len()).collect();
     order.sort_by(|&a, &b| {
@@ -1748,6 +1753,35 @@ fn check_v4(
         item.cell_ids.push(c as i64);
         item.coordinates.push(centroid(view, c));
         s.push(item, cap);
+    }
+    if !forced.is_empty() {
+        let worst = forced.iter().map(|f| f.1).fold(f64::INFINITY, f64::min);
+        s.push(
+            VerifyItem::bare(
+                Severity::Info,
+                "V4.input_forced",
+                format!(
+                    "{} tets have a dihedral below the {:.1}° floor at an edge the input forces - a declared curve whose two faces in the tet are both interface faces (worst forcing angle {:.3}°); reported, not gated (decision D-7)",
+                    forced.len(),
+                    gates.min_dihedral_deg,
+                    worst
+                ),
+            ),
+            cap,
+        );
+        let mut order: Vec<&(usize, f64)> = forced.iter().collect();
+        order.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        for (i, angle) in order.into_iter().take(10) {
+            let c = view.tets[*i];
+            let mut item = VerifyItem::bare(
+                Severity::Info,
+                "V4.input_forced_element",
+                format!("tet cell {c}: input-forced dihedral {angle:.3}°"),
+            );
+            item.cell_ids.push(c as i64);
+            item.coordinates.push(centroid(view, c));
+            s.push(item, cap);
+        }
     }
     if below_floor > 0 {
         s.push(
@@ -1785,7 +1819,88 @@ fn check_v4(
     s.metric("min_scaled_jacobian", min_sj);
     s.metric("aspect_ratio_over_gate", ar_over as f64);
     s.metric("below_low_dihedral", low_dihedral as f64);
+    s.metric("below_floor_input_forced", forced.len() as f64);
     s
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Decision D-7 - which of the tets below the dihedral floor are below it because the input is.
+// Inputs: the mesh view, the indices (into `view.tets`) of the tets below the floor, the floor in degrees.
+// Returns: (index into `view.tets`, the smallest forcing angle in degrees) for each forced tet, in input order.
+// Side effects: None.
+// Notes: A tet is input-forced when EVERY one of its edges whose dihedral is below the floor is an
+//   edge of a declared curve (a polyline cell) and both of the tet's faces meeting at that edge are
+//   tagged interface faces. Then the angle is the angle between two pieces of the input's surface
+//   meeting along a sharp edge - a wedge thinner than the floor, which no element at that edge can
+//   open. A tet with any other low edge is an ordinary quality defect and stays gated. Needs the
+//   contract document: the tets-only delivered file has no faces or curves, so nothing is forced there.
+fn input_forced_tets(view: &MeshView, below: &[usize], floor_deg: f64) -> Vec<(usize, f64)> {
+    if below.is_empty() || view.faces.is_empty() || view.curves.is_empty() {
+        return Vec::new();
+    }
+    let mut curve_edges: HashSet<[i64; 2]> = HashSet::new();
+    for &c in &view.curves {
+        let n = view.doc.cell(c);
+        for w in n.windows(2) {
+            curve_edges.insert([w[0].min(w[1]), w[0].max(w[1])]);
+        }
+    }
+    let tagged: HashSet<[i64; 3]> = view
+        .faces
+        .iter()
+        .map(|&c| {
+            let n = view.doc.cell(c);
+            face_key(n[0], n[1], n[2])
+        })
+        .collect();
+    // The gate is on the cosine, as `[V4]`'s own (SPEC_meshgen_numerics §8.1 rule 4); `acos` only
+    // reports the angle.
+    let floor_cos = floor_deg.to_radians().cos();
+    let mut out = Vec::new();
+    for &i in below {
+        let t = view.doc.cell(view.tets[i]);
+        if t.len() != 4 {
+            continue;
+        }
+        let p = |k: usize| view.doc.points[t[k] as usize];
+        let mut forced_angle = f64::INFINITY;
+        let mut all_forced = true;
+        let mut any_low = false;
+        for (a, b, c, d) in [(0, 1, 2, 3), (0, 2, 1, 3), (0, 3, 1, 2), (1, 2, 0, 3), (1, 3, 0, 2), (2, 3, 0, 1)] {
+            let (pa, pb) = (p(a), p(b));
+            let axis = pb.sub(pa);
+            let l2 = axis.dot(axis);
+            if l2 <= 0.0 {
+                all_forced = false;
+                break;
+            }
+            let perp = |q: Vec3| {
+                let r = q.sub(pa);
+                r.sub(axis.scale(r.dot(axis) / l2))
+            };
+            let (u, v) = (perp(p(c)), perp(p(d)));
+            let den = (u.dot(u) * v.dot(v)).sqrt();
+            let cos = if den > 0.0 { (u.dot(v) / den).clamp(-1.0, 1.0) } else { 1.0 };
+            if cos <= floor_cos {
+                continue;
+            }
+            let angle = cos.acos();
+            any_low = true;
+            let edge = [t[a].min(t[b]), t[a].max(t[b])];
+            let on_curve = curve_edges.contains(&edge);
+            let faces_tagged = tagged.contains(&face_key(t[a], t[b], t[c])) && tagged.contains(&face_key(t[a], t[b], t[d]));
+            if on_curve && faces_tagged && angle > 0.0 {
+                forced_angle = forced_angle.min(angle.to_degrees());
+            } else {
+                all_forced = false;
+                break;
+            }
+        }
+        if any_low && all_forced {
+            out.push((i, forced_angle));
+        }
+    }
+    out
 }
 
 // AI-FUNC-SUMMARY:
@@ -2482,6 +2597,14 @@ fn check_v7(view: &MeshView, owners: &HashMap<[i64; 3], Vec<usize>>, cap: usize)
     s.metric("sheet_faces", sheets as f64);
     s.metric("unwelded_sheet_faces", unwelded as f64);
     check_v7_bands(&mut s, view, cap);
+    s.push(
+        VerifyItem::bare(
+            Severity::Info,
+            "V7.band_retired",
+            "thin gaps are meshed by §7.4, not by S8b's band templates (decision D-15), so the band metrics count only band elements a producer declares".to_string(),
+        ),
+        cap,
+    );
     s.push(
         VerifyItem::bare(
             Severity::Info,
@@ -6169,6 +6292,51 @@ fn containment(
 mod tests {
     use super::*;
     use crate::io::vtu::{ArrayData, DataArray};
+
+    /// Decision D-7: a 5° wedge tet whose low edge is a declared curve between two interface
+    /// faces is input-forced; the same tet without the curve, or with one face untagged, is not.
+    #[test]
+    fn a_wedge_the_input_forces_is_reported_not_gated() {
+        let t = 5.0f64.to_radians();
+        let points = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, t.cos(), t.sin()),
+        ];
+        let build = |curve: bool, both_faces: bool| {
+            let mut connectivity = vec![0, 1, 2, 3, 0, 1, 2];
+            let mut offsets = vec![4, 7];
+            let mut types = vec![VTK_TETRA, 5];
+            if both_faces {
+                connectivity.extend([0, 1, 3]);
+                offsets.push(10);
+                types.push(5);
+            }
+            if curve {
+                connectivity.extend([0, 1]);
+                offsets.push(*offsets.last().unwrap() + 2);
+                types.push(4);
+            }
+            VtuDoc { points: points.clone(), connectivity, offsets, types, ..Default::default() }
+        };
+        let forced = |doc: &VtuDoc| {
+            let view = MeshView {
+                doc,
+                tets: vec![0],
+                faces: (1..doc.types.len()).filter(|c| doc.types[*c] == 5).collect(),
+                curves: (1..doc.types.len()).filter(|c| doc.types[*c] == 4).collect(),
+                diag: 1.0,
+                domain: None,
+            };
+            input_forced_tets(&view, &[0], 10.0)
+        };
+        let yes = forced(&build(true, true));
+        assert_eq!(yes.len(), 1);
+        assert!((yes[0].1 - 5.0).abs() < 1e-9, "forcing angle {}", yes[0].1);
+        assert!(forced(&build(false, true)).is_empty(), "no declared curve, not forced");
+        assert!(forced(&build(true, false)).is_empty(), "one face not an interface, not forced");
+    }
 
     fn item(severity: Severity, code: &str, point: i64) -> VerifyItem {
         let mut i = VerifyItem::bare(severity, code, format!("{code} at {point}"));

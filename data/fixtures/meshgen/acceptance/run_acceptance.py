@@ -30,7 +30,7 @@ read the same way. Each path writes to `data/output/acceptance/<path>/`, keeping
 mesher's and the verifier's logs per case, so the two paths no longer overwrite each other.
 Stage wall times (`RUSTMSPT_TIME_STAGES`) are parsed from the mesher log into a timing table.
 `--focus` renders the input-versus-output comparison (render_focus.py, plan R9) after each case.
-`--curve-cells X` overrides `sizing.curve_cells` (default 2.0, plan M-4.6's re-measurement).
+`--curve-cells X` overrides `sizing.curve_cells` (default 1.0 since decision D-14; plan M-4.6's re-measurement).
 `--diag` sets RUSTMSPT_PLC_DIAG (the S8 census lines; a quarter of S8's time on a8, off by
 default since plan LS-7). `--jobs N` (default 3) is how many cases may be verified and rendered at once while the next
 case meshes; meshing itself stays serial. `--jobs 1` runs everything strictly in sequence.
@@ -53,7 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("RUSTMSPT_ACCEPTANCE_WORK", os.path.join(ROOT, "data", "output", "acceptance"))
 PATH = "gated"
 DIAG = False
-CURVE_CELLS = 2.0
+CURVE_CELLS = 1.0
 BIN = os.environ.get("RUSTMSPT_BIN", os.path.join(ROOT, "target", "release", "rustmspt"))
 
 # (case, input STLs, sizing overrides). A-6's h_max_frac 0.04 is not a taste: the limb
