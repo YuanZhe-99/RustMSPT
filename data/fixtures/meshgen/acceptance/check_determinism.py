@@ -62,7 +62,6 @@ def main():
     # The same environment `run_acceptance.py` meshes under: its diagnostic arrays are in the
     # files being compared, so leaving them out would compare two different documents.
     env = dict(os.environ, RUSTMSPT_CUT_DIAG="1", RUSTMSPT_TIME_STAGES="1")
-    env["RUSTMSPT_PLC_DIAG"] = "1"
     rows = []
     failed = False
     for case in cases:

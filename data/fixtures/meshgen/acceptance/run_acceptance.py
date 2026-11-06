@@ -30,7 +30,8 @@ read the same way. Each path writes to `data/output/acceptance/<path>/`, keeping
 mesher's and the verifier's logs per case, so the two paths no longer overwrite each other.
 Stage wall times (`RUSTMSPT_TIME_STAGES`) are parsed from the mesher log into a timing table.
 `--focus` renders the input-versus-output comparison (render_focus.py, plan R9) after each case.
-`--jobs N` (default 3) is how many cases may be verified and rendered at once while the next
+`--diag` sets RUSTMSPT_PLC_DIAG (the S8 census lines; a quarter of S8's time on a8, off by
+default since plan LS-7). `--jobs N` (default 3) is how many cases may be verified and rendered at once while the next
 case meshes; meshing itself stays serial. `--jobs 1` runs everything strictly in sequence.
 
 With no arguments it runs all nine. `RUSTMSPT_CUT_DIAG` is set for every run so the
@@ -50,6 +51,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..",
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("RUSTMSPT_ACCEPTANCE_WORK", os.path.join(ROOT, "data", "output", "acceptance"))
 PATH = "gated"
+DIAG = False
 BIN = os.environ.get("RUSTMSPT_BIN", os.path.join(ROOT, "target", "release", "rustmspt"))
 
 # (case, input STLs, sizing overrides). A-6's h_max_frac 0.04 is not a taste: the limb
@@ -333,7 +335,10 @@ def run(case, stls, overrides):
         if os.path.exists(stale):
             os.remove(stale)
     env = dict(os.environ, RUSTMSPT_CUT_DIAG="1", RUSTMSPT_TIME_STAGES="1")
-    env["RUSTMSPT_PLC_DIAG"] = "1"
+    # The PLC census is print-only and costs a quarter of S8 on a8 (16.8 s against 12.4 s,
+    # meshes byte-identical); `--diag` turns it on when its lines are wanted (plan LS-7).
+    if DIAG:
+        env["RUSTMSPT_PLC_DIAG"] = "1"
     started = time.monotonic()
     mesh = subprocess.run(
         [BIN, "mesh", "--config", config], capture_output=True, text=True, env=env
@@ -487,6 +492,10 @@ def main():
         del argv[at : at + 2]
         if PATH != "gated":
             sys.exit(f"--path must be gated (the one S8 path since plan M-3.2), not {PATH}")
+    global DIAG
+    DIAG = "--diag" in argv
+    if DIAG:
+        argv.remove("--diag")
     focus = "--focus" in argv
     if focus:
         argv.remove("--focus")
