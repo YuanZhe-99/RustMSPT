@@ -427,6 +427,18 @@ fn bbox(t: &[Vec3; 3]) -> (Vec3, Vec3) {
 //   the distance did (1,280 -> 874 faces at 1e-2; with the optimum 640, and 936 at 2e-3 where
 //   vertex-only collapses managed none). `delta <= 0` returns the reference unchanged.
 pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &EffectiveOptions) -> EffectiveSurface {
+    simplify_locked(vertices, faces, labels, &[], opts)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: `simplify` with vertices the caller fixes on top of the ones it detects (S2's locked curves and corners).
+// Inputs: as `simplify`, plus the extra fixed vertex ids.
+// Returns: EffectiveSurface.
+// Side effects: None.
+// Notes: The detected locks (creases, label boundaries, rims, non-manifold edges, pinched fans) cover
+//   S2's curves in principle; passing the curves' nodes too means a curve the detection would miss
+//   - a crease just under the feature angle that S1 still chained - is fixed all the same.
+pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], extra_locked: &[u32], opts: &EffectiveOptions) -> EffectiveSurface {
     let n = vertices.len();
     let reference: Vec<[Vec3; 3]> = faces.iter().map(|f| f.map(|x| vertices[x as usize])).collect();
     let mut out = EffectiveSurface {
@@ -487,6 +499,11 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
         }
         if at != start || steps != list.len() || next.len() != list.len() {
             locked[v] = true;
+        }
+    }
+    for x in extra_locked {
+        if let Some(l) = locked.get_mut(*x as usize) {
+            *l = true;
         }
     }
     out.stats.locked_vertices = locked.iter().filter(|l| **l).count();

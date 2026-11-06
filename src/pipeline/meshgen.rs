@@ -533,6 +533,45 @@ impl MeshGenPipeline {
         let topo = rebuild_topology(&clipped);
         clock = stage_time("S2b-topology", clock);
         clipped.components = topo.components.clone();
+        // Plan LS-2, print-only (`RUSTMSPT_EFF_DIAG`): how far the effective surface would reduce
+        // this reference at the configured tolerance. The mesh is not touched.
+        if std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
+            let started = Instant::now();
+            let mut ids: std::collections::BTreeMap<(Vec<i32>, Vec<i8>, bool), u32> = std::collections::BTreeMap::new();
+            let mut labels: Vec<u32> = Vec::with_capacity(clipped.faces.len());
+            for face in &clipped.faces {
+                let key = (face.components.to_vec(), face.tag_orientations.to_vec(), face.box_tagged);
+                let next = ids.len() as u32;
+                labels.push(*ids.entry(key).or_insert(next));
+            }
+            let faces: Vec<[u32; 3]> = clipped.faces.iter().map(|f| f.nodes.map(|x| x as u32)).collect();
+            let mut locked: Vec<u32> = clipped.curves.iter().flat_map(|c| c.nodes.iter().map(|x| *x as u32)).collect();
+            // Not `corner_nodes`: S2 unions every point-feature node into it (a1: all 642 vertices),
+            // and a real corner is the end of locked edges, which `simplify` fixes by itself.
+            let opts = crate::meshgen::effective_surface::EffectiveOptions {
+                delta: p.fidelity.tolerance_frac,
+                feature_angle_deg: p.sizing.feature_angle_deg,
+                ..Default::default()
+            };
+            let eff = crate::meshgen::effective_surface::simplify_locked(&clipped.vertices, &faces, &labels, &locked, &opts);
+            println!(
+                "[EFF-DIAG] delta {:.1e} of the diagonal: {} -> {} faces ({} labels, {} locked vertices) in {:?}; refused: certificate {}, unknown {}, flip {}, link {}, volume {}, intersection {}, gap {}, footprint {}",
+                opts.delta,
+                eff.stats.faces_before,
+                eff.stats.faces_after,
+                ids.len(),
+                eff.stats.locked_vertices,
+                started.elapsed(),
+                eff.stats.refused_certificate,
+                eff.stats.refused_unknown,
+                eff.stats.refused_flip,
+                eff.stats.refused_link,
+                eff.stats.refused_volume,
+                eff.stats.refused_intersection,
+                eff.stats.refused_gap,
+                eff.stats.refused_footprint
+            );
+        }
         for defect in &topo.closure_defects {
             println!(
                 "[G2-4/GWN] WARN: component {} classified as solid with closure defect: gwn={:.4}, certainty={:.4}, boundary_edges={}, defect_area={:.6}",
