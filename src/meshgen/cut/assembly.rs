@@ -126,6 +126,7 @@ let mut meshed_records: Vec<Option<(BTreeMap<u32, OwnershipRecord>, usize)>> = p
         _ => None,
     })
     .collect();
+s8_lap("region-records");
 for (index, cell) in per_cell.into_iter().enumerate() {
     let asm_clock = std::time::Instant::now();
     // **§7.1 as amended (rev 1.5): a cell the surface's trace changes is meshed by §7.2/§7.4
