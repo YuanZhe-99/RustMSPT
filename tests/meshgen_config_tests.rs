@@ -408,9 +408,11 @@ fn a_limit_nothing_enforces_and_the_proposed_profile_are_refused() {
         let err = overrides(fragment).validate().unwrap_err().to_string();
         assert!(err.contains("not implemented"), "{fragment}: {err}");
     }
-    let err = overrides("fidelity: { mode: approximate, strategy: feature_envelope }\n").validate().unwrap_err().to_string();
-    assert!(err.contains("strategy"), "{err}");
+    // The profile itself is experimental and accepted (LS-2); its volume bound needs it.
+    overrides("fidelity: { strategy: feature_envelope, volume_error_rel: 0.02 }\n").validate().unwrap();
     let err = overrides("fidelity: { volume_error_rel: 0.01 }\n").validate().unwrap_err().to_string();
+    assert!(err.contains("volume_error_rel"), "{err}");
+    let err = overrides("fidelity: { strategy: feature_envelope, volume_error_rel: 1.5 }\n").validate().unwrap_err().to_string();
     assert!(err.contains("volume_error_rel"), "{err}");
 }
 

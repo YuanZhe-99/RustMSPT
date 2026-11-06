@@ -319,9 +319,11 @@ pub struct MeshGenFidelity {
     pub mode: FidelityMode,
     #[serde(default = "default_fidelity_tolerance")]
     pub tolerance_frac: f64,
-    /// Plan LS-1: the proposed approximate profile. Parsed so a config can name it, refused by
-    /// `validate` until its effective surface and certificate exist (LS-2/LS-3). Absent keeps the
-    /// legacy semantics of `mode`.
+    /// Plan LS-1/LS-2: the feature-envelope profile, **experimental**: S3-S9 mesh the effective
+    /// surface `G_eff` (`effective_surface::simplify_locked` after S2b, `tolerance_frac` of the
+    /// diagonal, each collapse certified against the reference). The verifier still judges P3
+    /// against the input, so the deviation is reported, never certified away (contracts §5.1).
+    /// Absent keeps the legacy semantics of `mode`.
     #[serde(default)]
     pub strategy: Option<FidelityStrategy>,
     /// Plan LS-1: the per-material volume error the proposed profile would allow; only with `strategy`.
@@ -645,16 +647,17 @@ impl MeshGenParams {
     //   Also rejects duplicate resolved input priorities and duplicate
     //   materials.by_component keys ("duplicate component overrides").
     pub fn validate(&self) -> Result<()> {
-        if let Some(strategy) = self.fidelity.strategy {
-            return Err(RustMsptError::InvalidConfig(format!(
-                "meshgen.fidelity.strategy: {strategy:?} is a proposed profile (plan LS-1..LS-3) whose effective surface and \
-                 error certificate are not implemented yet; omit `strategy` for the legacy semantics of `mode`"
-            )));
-        }
         if let Some(v) = self.fidelity.volume_error_rel {
-            return Err(RustMsptError::InvalidConfig(format!(
-                "meshgen.fidelity.volume_error_rel ({v}) belongs to `fidelity.strategy`, which is not implemented yet (plan LS-1)"
-            )));
+            if self.fidelity.strategy.is_none() {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "meshgen.fidelity.volume_error_rel ({v}) belongs to `fidelity.strategy`, which is not set"
+                )));
+            }
+            if !(v > 0.0 && v < 1.0) {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "meshgen.fidelity.volume_error_rel must be in (0, 1), got {v}"
+                )));
+            }
         }
         if let Some(c) = self.cpu_max {
             if c != -1 && c < 1 {

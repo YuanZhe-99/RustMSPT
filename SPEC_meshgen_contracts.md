@@ -568,7 +568,7 @@ gate; PASS counts of two profiles are never compared.
 |---|---|---|
 | `exact` (default) | `fidelity.mode: exact` | every row as written, against the effective input surface |
 | `approximate-legacy` | `fidelity.mode: approximate`, no `strategy` | S9 may move nodes on smooth parts of a surface; faces it touches stay within `tolerance_frac · D` of the input; sharp edges, curves, box planes and topology rows unchanged |
-| `feature_envelope` (proposed) | `fidelity.strategy: feature_envelope` | hard rows (topology, conformity, curves, corners, contacts) unchanged; smooth patches carry a two-sided bound `δ_total = tolerance_frac · D` split as `δ_cond + δ_eff + δ_move` (numerics §6A, geometry §15A) and a per-material volume bound `volume_error_rel`. **Not implemented**: the config parser accepts the words and `validate` refuses them until the effective surface (LS-2) and its certificate (LS-3) exist |
+| `feature_envelope` (proposed) | `fidelity.strategy: feature_envelope` | hard rows (topology, conformity, curves, corners, contacts) unchanged; smooth patches carry a two-sided bound `δ_total = tolerance_frac · D` split as `δ_cond + δ_eff + δ_move` (numerics §6A, geometry §15A) and a per-material volume bound `volume_error_rel`. **Experimental (LS-2, 2026-11-06):** S3–S9 mesh `G_eff`, built after S2b with every collapse certified two-sided against `G_ref`; the verifier still judges §5's rows against the input, so a `feature_envelope` mesh reports its deviation (`[V13]` FAIL, `[V5]` WARN) until LS-3's δ-aware verification exists |
 
 A profile never relaxes `[V1]`/`[V3]`, `[V6]`, `[V9]` or the material labels, and the exact
 profile's `[V13]` FAIL is never turned into a WARN by another profile.

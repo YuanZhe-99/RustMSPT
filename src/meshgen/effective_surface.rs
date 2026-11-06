@@ -904,6 +904,44 @@ pub fn simplify_locked(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], ex
     out
 }
 
+// AI-FUNC-SUMMARY:
+// Purpose: Plan LS-2's hand-over: the S2 arrangement with its faces replaced by `G_eff`, for every consumer from S3 to S9.
+// Inputs: the reference arrangement and the effective surface simplified from its faces (same vertex ids).
+// Returns: an ArrangedSurface whose faces are the effective ones, each carrying the components, tag
+//   orientations and box flag of the reference face it stands for; corner and point-feature nodes
+//   no face uses any more are dropped.
+// Side effects: None.
+// Notes: Every face of a star carries one label (a collapse never crosses a label), so any one of
+//   its sources gives the right tags. Curves are kept as they are: their nodes are fixed and every
+//   locked edge survives. The registry, coincidence events and degraded neighbourhoods are the
+//   reference's - S2's record of how the arrangement was made, not geometry a later stage cuts.
+pub fn effective_arranged(
+    reference: &crate::meshgen::arrange::ArrangedSurface,
+    eff: &EffectiveSurface,
+) -> crate::meshgen::arrange::ArrangedSurface {
+    let mut out = reference.clone();
+    out.vertices = eff.vertices.clone();
+    out.faces = eff
+        .faces
+        .iter()
+        .zip(&eff.sources)
+        .map(|(t, src)| {
+            let mut face = reference.faces[src[0] as usize].clone();
+            face.nodes = t.map(|x| x as usize);
+            face
+        })
+        .collect();
+    let mut used = vec![false; out.vertices.len()];
+    for f in &out.faces {
+        for x in f.nodes {
+            used[x] = true;
+        }
+    }
+    out.corner_nodes.retain(|x| used[*x]);
+    out.point_features.retain(|p| used[p.node]);
+    out
+}
+
 /// `f64` ordered by `total_cmp`, for the deterministic queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OrdF64(f64);

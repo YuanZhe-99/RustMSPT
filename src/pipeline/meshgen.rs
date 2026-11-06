@@ -533,9 +533,11 @@ impl MeshGenPipeline {
         let topo = rebuild_topology(&clipped);
         clock = stage_time("S2b-topology", clock);
         clipped.components = topo.components.clone();
-        // Plan LS-2, print-only (`RUSTMSPT_EFF_DIAG`): how far the effective surface would reduce
-        // this reference at the configured tolerance. The mesh is not touched.
-        if std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
+        // Plan LS-2: the effective surface. Under `fidelity.strategy: feature_envelope` it replaces
+        // the reference for S3-S9 (experimental: the verifier still judges P3 against the input);
+        // otherwise `RUSTMSPT_EFF_DIAG` only prints what it would do.
+        let effective = p.fidelity.strategy.is_some();
+        if effective || std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
             let started = Instant::now();
             let mut ids: std::collections::BTreeMap<(Vec<i32>, Vec<i8>, bool), u32> = std::collections::BTreeMap::new();
             let mut labels: Vec<u32> = Vec::with_capacity(clipped.faces.len());
@@ -551,6 +553,7 @@ impl MeshGenPipeline {
             let opts = crate::meshgen::effective_surface::EffectiveOptions {
                 delta: p.fidelity.tolerance_frac,
                 feature_angle_deg: p.sizing.feature_angle_deg,
+                volume_error_rel: p.fidelity.volume_error_rel.unwrap_or(crate::meshgen::effective_surface::EffectiveOptions::default().volume_error_rel),
                 ..Default::default()
             };
             let eff = crate::meshgen::effective_surface::simplify_locked(&clipped.vertices, &faces, &labels, &locked, &opts);
@@ -575,6 +578,13 @@ impl MeshGenPipeline {
                 eff.stats.seconds[1],
                 eff.stats.seconds[2]
             );
+            if effective {
+                println!(
+                    "[LS-2] fidelity.strategy feature_envelope (experimental): S3-S9 mesh the effective surface ({} faces instead of {})",
+                    eff.stats.faces_after, eff.stats.faces_before
+                );
+                clipped = crate::meshgen::effective_surface::effective_arranged(&clipped, &eff);
+            }
         }
         for defect in &topo.closure_defects {
             println!(
