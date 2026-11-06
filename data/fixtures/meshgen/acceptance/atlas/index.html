@@ -103,7 +103,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
 </header>
 
 <details class="progress" id="progress" open>
-  <summary>计划进展（M-0 – M-8）</summary>
+  <summary>计划进展（LS 增量计划与 M-0 – M-8）</summary>
   <p class="headline" id="headline">读取进展…</p>
   <div class="phases" id="phases"></div>
 </details>
@@ -146,9 +146,11 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     ["旋转 23° 版本", ["a6a_r", "a6b_r", "a7a_r", "a7b_r", "a8_r"]],
     ["真实样件", ["p1"]],
     ["P1 新算例（M-4.4）", ["a3r", "a4b", "a5", "a9", "a11", "a12", "a13", "a13p", "a14a", "a14b", "a15", "a16"]],
-    ["参考数据集", ["TestCaseIntersect1", "TestCaseIntersect2", "TestCaseIntersect3"]],
+    ["参考数据集（2026-10-19 结果，未随本轮重跑）", ["TestCaseIntersect1", "TestCaseIntersect2", "TestCaseIntersect3"]],
+    ["低级数扫描（LS-0：背景每轴 12 格 + 最大级数 L）", ["a1_bg12L0", "a2_bg12L0", "a3_bg12L1", "a4_bg12L0", "a7a_bg12L0", "a8_bg12L1"]],
   ];
   const DESC = {
+    a1_bg12L0: "a1，背景 12 格，L0", a2_bg12L0: "a2，背景 12 格，L0", a3_bg12L1: "a3，背景 12 格，L1", a4_bg12L0: "a4，背景 12 格，L0（矩阵配置要 148 万四面体）", a7a_bg12L0: "a7a，背景 12 格，L0", a8_bg12L1: "a8，背景 12 格，L1",
     a1: "单个球体", a2: "轴对齐立方体", a3: "球与立方体相交（同优先级）", a4: "球内含立方体",
     a6a: "立方体 + 片状细肢（sheet 区）", a6b: "立方体 + 细肢（band 区）", a7a: "两块板，薄间隙（sheet 区）",
     a7b: "两块板，间隙（band 区）", a8: "支杆格子（自相交）", a6a_r: "a6a 旋转 23°", a6b_r: "a6b 旋转 23°",
