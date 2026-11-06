@@ -38,12 +38,17 @@ pub struct EffectiveOptions {
     pub certificate_budget: usize,
     /// Reference faces one effective face may stand for; a collapse past it is refused.
     pub max_footprint: usize,
+    /// A neighbourhood is locked when another wall - a face of another label, or one facing the
+    /// collapse's faces - lies within this multiple of `delta` (plan §3.2 rule 6: `delta` at most a
+    /// tenth of the gap). No separation is guessed: a wall inside the reach locks, one beyond it
+    /// cannot be met by a move of at most `delta`.
+    pub gap_factor: f64,
 }
 
 impl Default for EffectiveOptions {
     // AI-FUNC-SUMMARY: Defaults: delta 0 (nothing simplifies until a bound is given), 45 deg features, 1 % volume, 512 subdivisions, 512-face footprints; returns EffectiveOptions; side effects: none.
     fn default() -> Self {
-        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 512, max_footprint: 512 }
+        Self { delta: 0.0, feature_angle_deg: 45.0, volume_error_rel: 0.01, certificate_budget: 512, max_footprint: 512, gap_factor: 10.0 }
     }
 }
 
@@ -69,6 +74,7 @@ pub struct EffectiveStats {
     pub refused_intersection: usize,
     pub refused_volume: usize,
     pub refused_footprint: usize,
+    pub refused_gap: usize,
 }
 
 /// `G_eff`: the simplified surface, every face's label, and the reference faces it stands for.
@@ -256,6 +262,53 @@ fn quadric_optimum(q: &[f64; 10]) -> Option<Vec3> {
     };
     let p = Vec3::new(solve(0), solve(1), solve(2));
     (p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).then_some(p)
+}
+
+// AI-FUNC-SUMMARY: Distance between two segments (clamped closest points, Ericson 5.1.9); returns f64; side effects: none.
+fn segment_distance(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f64 {
+    let (d1, d2, r) = (q1.sub(p1), q2.sub(p2), p1.sub(p2));
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let (s, t) = if a <= f64::MIN_POSITIVE && e <= f64::MIN_POSITIVE {
+        (0.0, 0.0)
+    } else if a <= f64::MIN_POSITIVE {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= f64::MIN_POSITIVE {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom > 0.0 { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    norm(p1.add(d1.scale(s)).sub(p2.add(d2.scale(t))))
+}
+
+// AI-FUNC-SUMMARY: Distance between two triangles that do not cross (min of vertex-triangle and edge-edge distances); returns f64; side effects: none.
+fn triangle_distance(a: [Vec3; 3], b: [Vec3; 3]) -> f64 {
+    let mut d = f64::INFINITY;
+    for p in &a {
+        d = d.min(point_triangle_distance(*p, &b));
+    }
+    for p in &b {
+        d = d.min(point_triangle_distance(*p, &a));
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            d = d.min(segment_distance(a[i], a[(i + 1) % 3], b[j], b[(j + 1) % 3]));
+        }
+    }
+    d
 }
 
 // AI-FUNC-SUMMARY: Unit normal of a triangle (zero for a degenerate one); returns Vec3; side effects: none.
@@ -532,12 +585,65 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
         }
         let label = out.labels[star_u[0] as usize];
         let targets: Vec<[Vec3; 3]> = footprint.iter().map(|f| reference[*f as usize]).collect();
+        let reference_normal = {
+            let sum = targets.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, t| acc.add(t[1].sub(t[0]).cross(t[2].sub(t[0]))));
+            let l = norm(sum);
+            if l > 0.0 { sum.scale(1.0 / l) } else { sum }
+        };
         let mut collar: BTreeSet<u32> = BTreeSet::new();
         for x in nu.iter().chain(nv.iter()) {
             for f in &vertex_faces[*x as usize] {
                 if alive[*f as usize] && star.binary_search(f).is_err() {
                     collar.insert(*f);
                 }
+            }
+        }
+        // Rule 6: another wall within reach locks the neighbourhood. Faces two rings out on the
+        // same sheet are neighbours, not walls; a same-label face counts as a wall only when it
+        // faces the collapse (a fold or the far side of a thin part).
+        {
+            let mut ring: BTreeSet<u32> = BTreeSet::new();
+            for f in star.iter().chain(collar.iter()) {
+                for x in out.faces[*f as usize] {
+                    ring.insert(x);
+                }
+            }
+            let reach = opts.gap_factor * opts.delta;
+            let normals: Vec<Vec3> = star.iter().map(|f| unit_normal(out.faces[*f as usize].map(|x| out.vertices[x as usize]))).collect();
+            let (mut lo, mut hi) = (out.vertices[ui], out.vertices[ui]);
+            for f in &star {
+                let (a, b) = bbox(&out.faces[*f as usize].map(|x| out.vertices[x as usize]));
+                lo = Vec3::new(lo.x.min(a.x), lo.y.min(a.y), lo.z.min(a.z));
+                hi = Vec3::new(hi.x.max(b.x), hi.y.max(b.y), hi.z.max(b.z));
+            }
+            let pad = Vec3::new(reach, reach, reach);
+            let walled = grid.near(lo.sub(pad), hi.add(pad)).into_iter().any(|other| {
+                if !alive[other as usize] || star.binary_search(&other).is_ok() {
+                    return false;
+                }
+                let t = out.faces[other as usize];
+                if t.iter().any(|x| ring.contains(x)) {
+                    return false;
+                }
+                let tri = t.map(|x| out.vertices[x as usize]);
+                let (a, b) = bbox(&tri);
+                let gap = |l1: f64, h1: f64, l2: f64, h2: f64| (l2 - h1).max(l1 - h2).max(0.0);
+                if norm(Vec3::new(gap(lo.x, hi.x, a.x, b.x), gap(lo.y, hi.y, a.y, b.y), gap(lo.z, hi.z, a.z, b.z))) > reach {
+                    return false;
+                }
+                // The box only screens: a curved star's box reaches far inside the body.
+                if star.iter().all(|f| triangle_distance(out.faces[*f as usize].map(|x| out.vertices[x as usize]), tri) > reach) {
+                    return false;
+                }
+                let w = out.labels[other as usize] != label || normals.iter().any(|n| n.dot(unit_normal(tri)) < -0.5);
+                if w && std::env::var_os("RUSTMSPT_EFF_DIAG").is_some() {
+                    eprintln!("[EFF-GAP] u {u} star box {:?}..{:?} other {other} label {} vs {label} tri {:?}", lo, hi, out.labels[other as usize], tri);
+                }
+                w
+            });
+            if walled {
+                out.stats.refused_gap += 1;
+                continue;
             }
         }
         let mut committed: Option<(Vec3, Vec<[u32; 3]>, f64)> = None;
@@ -548,10 +654,13 @@ pub fn simplify(vertices: &[Vec3], faces: &[[u32; 3]], labels: &[u32], opts: &Ef
             let new_faces: Vec<[u32; 3]> =
                 changed.iter().map(|f| out.faces[*f as usize].map(|x| if x == u { v } else { x })).collect();
             let pts_new = |g: [u32; 3]| g.map(at);
-            // No flip and no degeneracy.
+            // No flip and no degeneracy - against the step before AND against the reference the face
+            // stands for: a sliver can turn a little per collapse, each step passing the first test,
+            // until it faces inward while staying within `delta` (a1 at 1e-2 did, which the
+            // distance certificate cannot see).
             if changed.iter().zip(&new_faces).any(|(f, g)| {
                 let (a, b) = (unit_normal(pts_old(out.faces[*f as usize])), unit_normal(pts_new(*g)));
-                norm(b) == 0.0 || a.dot(b) <= 0.0
+                norm(b) == 0.0 || a.dot(b) <= 0.0 || reference_normal.dot(b) < crease_cos
             }) {
                 last_refusal = 1;
                 continue;
@@ -772,8 +881,43 @@ mod tests {
             }
         }
         assert!(uses.values().all(|c| *c == 2));
+        // No fold: every face faces the way the reference faces it stands for do.
+        for (t, src) in eff.faces.iter().zip(&eff.sources) {
+            let n = unit_normal(t.map(|x| eff.vertices[x as usize]));
+            let m = src.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, r| a.add(unit_normal(reference[*r as usize])));
+            assert!(n.dot(m) > 0.0, "face {t:?} folded against its sources");
+        }
         // Deterministic.
         assert_eq!(simplify(&v, &f, &labels, &opts).faces, eff.faces);
+    }
+
+    #[test]
+    fn a_wall_within_reach_locks_the_neighbourhood() {
+        let (v, f) = soup("data/fixtures/meshgen/acceptance/a1_sphere.stl");
+        let centre = v.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a.add(*p)).scale(1.0 / v.len() as f64);
+        let radius = v.iter().map(|p| norm(p.sub(centre))).fold(0.0f64, f64::max);
+        // A second sphere inside the first, `shrink` of its radius, as another label.
+        let pair = |shrink: f64| {
+            let mut verts = v.clone();
+            verts.extend(v.iter().map(|p| centre.add(p.sub(centre).scale(shrink))));
+            let off = v.len() as u32;
+            let mut faces = f.clone();
+            faces.extend(f.iter().map(|t| [t[0] + off, t[2] + off, t[1] + off]));
+            let labels: Vec<u32> = (0..faces.len()).map(|i| if i < f.len() { 1 } else { 2 }).collect();
+            (verts, faces, labels)
+        };
+        let delta = 2e-3;
+        // Gap 0.03 R: well inside 10 delta, so nothing may move.
+        let (verts, faces, labels) = pair(0.97);
+        let close = simplify(&verts, &faces, &labels, &EffectiveOptions { delta, ..Default::default() });
+        assert!(radius * 0.03 < 10.0 * delta);
+        assert_eq!(close.stats.collapses, 0, "{:?}", close.stats);
+        assert!(close.stats.refused_gap > 0);
+        // Gap 0.5 R: far beyond reach, so both spheres simplify.
+        eprintln!("[EFF-TEST] far case");
+        let (verts, faces, labels) = pair(0.5);
+        let far = simplify(&verts, &faces, &labels, &EffectiveOptions { delta, ..Default::default() });
+        assert!(far.stats.collapses > 0 && far.stats.refused_gap == 0, "{:?}", far.stats);
     }
 
     #[test]
