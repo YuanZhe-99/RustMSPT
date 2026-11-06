@@ -794,7 +794,7 @@
 | `write_final` | 网格生成 | `src/pipeline/meshgen.rs:1530` | S11：写入第 11 阶段元数据，并在配置的输出路径写出交付的纯四面体体网格与 `_contract.vtu`。 |
 | `SizingField::level_extent` | 网格生成 | `src/meshgen/sizing.rs:1406` | 某层单元的按轴边长：`root_size / 2^L * scale`——各轴拉伸使整数个单元铺满区域（计划 M-6.2）。 |
 | `remove_flat_quad_tets` | 网格生成 | `src/meshgen/cdt.rs:3385` | 在小面检查之前从约束四面体化中去除平坦四面体：某顶点落在对边上时，拆分该边周围的所有四面体（Delaunay 保留完整的 Steiner 中点）；平坦四边形四面体通过把一侧金字塔 2-2 翻转到另一条对角线后删除；否则把平坦四面体及其面邻居组成的空腔保持边界不变、从其某个顶点重新锥化（星形检验、无平坦四面体、体积守恒）；三者都不适用时，移除平坦四面体中外壳与小面都不使用的那条边（`remove_edge`），仅当平坦四面体数量下降时保留。这类四面体会使小面读成被覆盖两次。参考算例 1 内部类 124 → 84，门控 a1 94.80 → 95.91 %，a3 +0.2 个百分点；去边一步：参考算例 1 被拒小面 406 → 226，门控贴面比例 94.956 → 95.346 %，a1 95.911 → 96.882 %。 |
-| `delaunay_tets` | 网格生成 | `src/meshgen/cdt.rs:906` | 按升序键、严格球内判定对单元点做 Bowyer–Watson Delaunay；自计划 LS-7 起四面体带面邻接，点由定向行走定位（失败时退回扫描），空腔沿邻接扩展——空腔集合与整表扫描相同，规范化排序后的输出不变（）。 |
+| `delaunay_tets` | 网格生成 | `src/meshgen/cdt.rs:906` | 按升序键、严格球内判定对单元点做 Bowyer–Watson Delaunay；自计划 LS-7 起四面体带面邻接，点由定向行走定位（失败时退回扫描），空腔沿邻接扩展——空腔集合与整表扫描相同，规范化排序后的输出不变（`the_walking_delaunay_equals_the_scanning_one`）。 |
 | `replace_tets` | 网格生成 | `src/meshgen/cdt.rs:1661` | 把升序下标 `removed` 处的四面体换成 `added` 之后的四面体表：保留者按原序，其后接新增者——即 `remove_edge` 与 `flip_two_three` 一贯的顺序。单独抽出，使搜索只为最终保留的那一步构造整表（计划 LS-7）。 |
 | `remove_edge_local` | 网格生成 | `src/meshgen/cdt.rs:1679` | 不扫描、不复制的 `remove_edge`：给定该边的扇（升序四面体下标），返回替换四面体或相同的拒绝原因。`improve_dihedral` 与 `recover_facet_interior` 借索引评估多次删边，只为保留的那一次复制单元；输出逐字节不变（计划 LS-7）。 |
 | `flip_two_three_local` | 网格生成 | `src/meshgen/cdt.rs:1921` | 不扫描、不复制的 `flip_two_three`：替换某面两个承载四面体的三个四面体，翻转被拒时返回 None（计划 LS-7）。 |
