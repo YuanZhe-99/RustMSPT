@@ -2354,6 +2354,8 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                     let after = mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default();
                     let new: Vec<_> = after.iter().filter(|(k, n)| before.get(*k) != Some(*n)).collect();
                     println!("[S9-PROBE] collapse {x} -> {y}: {} {:?} surfaces {:?} / {:?} curves {:?} / {:?} distance {:.3e} weld {:.3e}", if ok { "allowed" } else { "refused" }, new, mesh.surfaces[x as usize], mesh.surfaces[y as usize], mesh.curve_ids[x as usize], mesh.curve_ids[y as usize], mesh.points[x as usize].sub(mesh.points[y as usize]).dot(mesh.points[x as usize].sub(mesh.points[y as usize])).sqrt(), mesh.weld);
+                    let ce: Vec<_> = mesh.curve_edges.iter().filter(|(e, _)| e.contains(&x)).map(|(e, c)| (*e, *c, mesh.points[if e[0] == x { e[1] } else { e[0] } as usize])).collect();
+                    println!("[S9-PROBE]   curve edges at {x}: {ce:?}");
                     for f in &mesh.node_faces[x as usize] {
                         let f = *f as usize;
                         if !mesh.face_alive[f] {
