@@ -5221,6 +5221,7 @@ fn plc_attempt(
     let mut snapped_far = 0usize;
     let mut facets: Vec<Vec<u32>> = Vec::new();
     let mut facet_of: Vec<i32> = Vec::new();
+    let mut merged_corners: Vec<(u32, u32)> = Vec::new();
     for component in all_components {
         // Sheets included (A-11): a sheet's facets separate regions of one material, and the caps
         // between them become `FaceTagKind = 1` faces with geometric sides (`derive_interface`).
@@ -5479,6 +5480,69 @@ fn plc_attempt(
     // may abandon conformity to the interface, and the whole-cell fan abandons it by construction.
     // Every guard inside the split declines rather than guesses, and a decline still reaches the
     // caller's own fan.
+    // **A facet the rim matching folded takes its near interior corner along** (plan LS-4).
+    for _ in 0..8 {
+        let folded = facets.iter().find_map(|ids| {
+            if ids.len() < 3 {
+                return None;
+            }
+            let at = |id: u32| arena.points[id as usize];
+            let mut normal = Vec3::new(0.0, 0.0, 0.0);
+            for k in 1..ids.len() - 1 {
+                normal = normal.add(at(ids[k]).sub(at(ids[0])).cross(at(ids[k + 1]).sub(at(ids[0]))));
+            }
+            let reach = ids
+                .iter()
+                .map(|id| at(*id).sub(at(ids[0])).dot(at(*id).sub(at(ids[0]))))
+                .fold(0.0f64, f64::max);
+            let m = ids.len();
+            let fold = (0..m).any(|k| {
+                let (a, b, c) = (at(ids[(k + m - 1) % m]), at(ids[k]), at(ids[(k + 1) % m]));
+                b.sub(a).cross(c.sub(b)).dot(normal) < -1.0e-12 * reach * normal.dot(normal).sqrt()
+            });
+            if !fold {
+                return None;
+            }
+            let mut best: Option<(f64, u32, u32)> = None;
+            for f in ids.iter().copied().filter(|f| (*f as usize) >= seed.len()) {
+                for n in ids.iter().copied().filter(|n| *n != f) {
+                    let d = at(f).sub(at(n));
+                    let d = d.dot(d).sqrt();
+                    if d <= weld && best.is_none_or(|(b, bf, bn)| d < b || (d == b && (f, n) < (bf, bn))) {
+                        best = Some((d, f, n));
+                    }
+                }
+            }
+            best.map(|(_, f, n)| (f, n))
+        });
+        let Some((from, to)) = folded else { break };
+        if crate::meshgen::cdt::DIAG_CELL.with(|c| c.get()) {
+            eprintln!("[FOLD-MERGE] {from} -> {to}");
+        }
+        merged_corners.push((from, to));
+        let mut kept: Vec<Vec<u32>> = Vec::with_capacity(facets.len());
+        let mut kept_of: Vec<i32> = Vec::with_capacity(facets.len());
+        for (ids, component) in facets.iter().zip(facet_of.iter()) {
+            let mut ids: Vec<u32> = ids.iter().map(|id| if *id == from { to } else { *id }).collect();
+            ids.dedup();
+            if ids.len() > 1 && ids.first() == ids.last() {
+                ids.pop();
+            }
+            let mut distinct = ids.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            if distinct.len() < 3 || crate::meshgen::cdt::facet_plane(&ids, &arena.points, 0.0).is_none() {
+                continue;
+            }
+            kept.push(ids);
+            kept_of.push(*component);
+        }
+        facets = kept;
+        facet_of = kept_of;
+    }
+    if !merged_corners.is_empty() {
+        crate::meshgen::cdt::note_split_public("a folded facet's interior corner was merged into the node it crossed");
+    }
     // Plan M-2.1: facet recovery by Steiner points on the constraint, never on a cell face.
     let rim_end = arena.points.len();
     let outcome = crate::meshgen::cdt::constrained_tets_with_steiner(

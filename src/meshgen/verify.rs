@@ -448,6 +448,36 @@ fn check_v9(
     s.metric("curves_carried", carried.len() as f64);
 
     // --- clause 1: a curve node's N_ID contains the curve's components ---
+    // A body the mesher welded away within its coincidence tolerance (`CoincidenceEps`) is not
+    // missing: when every absent component has material within that distance of the node, the
+    // node is reported as a sub-eps loss (WARN) rather than a failure (owner, 2026-11-06). The
+    // distance is measured to the material, so the exemption is earned geometrically, not claimed.
+    let coincidence = field_f64(view.doc, "CoincidenceEps").first().copied().filter(|e| *e > 0.0);
+    let region_sets = decode_set_table(view.doc, "RegionSet");
+    // A tet AT the node that carries the body means the node's N_ID is simply wrong, which is
+    // the clause's own defect and is never exempt; only a body absent from every tet at the node
+    // and present within the tolerance of it is a weld-scale loss.
+    let material_within = |node: i64, component: i64, reach: f64| -> bool {
+        let q = view.doc.points[node as usize];
+        let holds = |c: usize| {
+            region_key
+                .get(c)
+                .copied()
+                .and_then(|k| usize::try_from(k).ok())
+                .and_then(|k| region_sets.get(k))
+                .is_some_and(|set| set.contains(&component))
+        };
+        let at_node = view.tets.iter().any(|c| holds(*c) && view.doc.cell(*c).contains(&node));
+        !at_node
+            && view.tets.iter().any(|c| {
+                holds(*c)
+                    && view.doc.cell(*c).iter().any(|v| {
+                        let d = view.doc.points[*v as usize].sub(q);
+                        d.dot(d) <= reach * reach
+                    })
+            })
+    };
+    let mut within_eps = 0usize;
     let mut missing = 0usize;
     let mut reported: HashSet<(usize, i64)> = HashSet::new();
     for (key, edge) in &edges {
@@ -469,6 +499,23 @@ fn check_v9(
             if absent.is_empty() || !reported.insert((*key, *node)) {
                 continue;
             }
+            if let Some(reach) = coincidence {
+                if absent.iter().all(|x| material_within(*node, *x, reach)) {
+                    within_eps += 1;
+                    let mut item = VerifyItem::bare(
+                        Severity::Warn,
+                        "V9.curve_node_within_eps",
+                        format!(
+                            "node {node} lies on curve {key}, where component(s) {want:?} meet; its \
+                             N_ID is {held:?}, and {absent:?} has material within the coincidence \
+                             tolerance {reach:.3e} of it - a feature thinner than that was welded away"
+                        ),
+                    );
+                    item.coordinates.push(view.doc.points[*node as usize]);
+                    s.push(item, cap);
+                    continue;
+                }
+            }
             missing += 1;
             let mut item = VerifyItem::bare(
                 Severity::Fail,
@@ -484,6 +531,7 @@ fn check_v9(
         }
     }
     s.metric("curve_nodes_missing_id", missing as f64);
+    s.metric("curve_nodes_within_eps", within_eps as f64);
 
     // --- the fan of tets around each junction edge ---
     let mut fan: HashMap<[i64; 2], Vec<usize>> = HashMap::new();

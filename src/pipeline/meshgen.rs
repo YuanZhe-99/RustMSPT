@@ -1851,6 +1851,11 @@ impl MeshGenPipeline {
                 crate::io::vtu::ArrayData::F64(vec![p.fidelity.tolerance_frac * domain_diag]),
             ));
         }
+        // The coincidence tolerance in model units: points closer than this are one point to the
+        // mesher, so a feature thinner than it may be welded away (owner, 2026-11-06), and
+        // `[V9]` reads it to tell a body lost at that scale from one missing outright.
+        doc.field_data.retain(|a| a.name != "CoincidenceEps");
+        doc.field_data.push(crate::io::vtu::DataArray::scalar("CoincidenceEps", crate::io::vtu::ArrayData::F64(vec![eps * domain_diag])));
         let final_meta = SnapshotMeta::new(
             Stage::Final,
             config_hash,

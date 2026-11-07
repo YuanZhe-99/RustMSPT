@@ -987,3 +987,63 @@ fn v11_picks_its_comparison_from_the_run_s_determinism_mode() {
     rewired.connectivity.swap(0, 1);
     assert_eq!(status(&compare_report(&stamped(1, &a), &stamped(1, &rewired), None, 64)), CheckStatus::Fail);
 }
+
+/// Owner decision 2026-11-06: a feature thinner than the mesher's coincidence tolerance may be
+/// welded away and reported. `[V9]` downgrades a curve node to a WARN only when no tet at the node
+/// carries the missing body and some tet within `CoincidenceEps` does. A node whose own tets carry
+/// the body has a wrong N_ID, which fails at any tolerance.
+#[test]
+fn a_curve_node_whose_body_is_within_the_coincidence_tolerance_warns_and_only_then() {
+    let node = 6i64;
+    let build = |eps: f64, strip: bool| {
+        let mut doc = load_vtu(&fixture("bad_curve_node_id")).expect("fixture loads");
+        if strip {
+            // Relabel every tet at the node with a region set that lacks component 1.
+            let offsets: Vec<i64> = {
+                let a = doc.field_array("RegionSetOffsets").expect("region sets");
+                (0..a.data.len()).map(|i| a.data.get_i64(i)).collect()
+            };
+            let members: Vec<i64> = {
+                let a = doc.field_array("RegionSetComponents").expect("region sets");
+                (0..a.data.len()).map(|i| a.data.get_i64(i)).collect()
+            };
+            let mut start = 0usize;
+            let mut without = None;
+            for (k, end) in offsets.iter().enumerate() {
+                if !members[start..*end as usize].contains(&1) {
+                    without = Some(k as i64);
+                    break;
+                }
+                start = *end as usize;
+            }
+            let without = without.expect("a region set without component 1");
+            let at_node: Vec<usize> = (0..doc.num_cells())
+                .filter(|c| doc.types[*c] == VTK_TETRA && doc.cell(*c).contains(&node))
+                .collect();
+            let keys = doc
+                .cell_data
+                .iter_mut()
+                .find(|a| a.name == "region_key")
+                .expect("region keys");
+            for c in at_node {
+                match &mut keys.data {
+                    ArrayData::I64(v) => v[c] = without,
+                    ArrayData::I32(v) => v[c] = without as i32,
+                    other => panic!("region_key stored as {}", other.vtk_type()),
+                }
+            }
+        }
+        doc.field_data.push(DataArray::scalar("CoincidenceEps", ArrayData::F64(vec![eps])));
+        verify(&doc, &VerifyGates::default())
+    };
+    let codes = |r: &rustmspt::meshgen::verify::VerifyReport| r.fired_codes();
+    // The fixture's own defect - its tets carry the body - fails however wide the tolerance.
+    assert!(codes(&build(10.0, false)).iter().any(|c| c == "V9.curve_node_id"));
+    // Body gone from the node, present within the tolerance: a WARN.
+    let wide = build(10.0, true);
+    assert!(codes(&wide).iter().any(|c| c == "V9.curve_node_within_eps"), "fired {:?}", codes(&wide));
+    assert!(!codes(&wide).iter().any(|c| c == "V9.curve_node_id"), "fired {:?}", codes(&wide));
+    // ...and beyond a tolerance too short to reach it: a failure.
+    let narrow = build(1.0e-12, true);
+    assert!(codes(&narrow).iter().any(|c| c == "V9.curve_node_id"), "fired {:?}", codes(&narrow));
+}
