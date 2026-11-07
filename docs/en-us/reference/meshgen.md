@@ -162,6 +162,7 @@ the shape. `s08_cut` is the first snapshot that fits the input.
 | `snap_lattice` | `src/meshgen/snap.rs:1485` | Runs S7 - feature capture, band promotion, the re-check pass, and the final crossing list. |
 | `unique_edges` | `src/meshgen/snap.rs:887` | The lattice's unique edge set as ascending node pairs (parallel map, parallel sort, dedup). |
 | `move_preserves_orientation` | `src/meshgen/snap.rs:957` | Exact ARB-10 test: whether moving one node keeps every incident tet positively oriented. |
+| `snap_slants_past_curve` | `src/meshgen/snap.rs` | S7 guard on surface snaps and re-check promotions: refuses a move that brings one of the node's lattice edges within (1e-3 eps, eps) of a locked curve segment it was not already within eps of. a7a: a 1 % surface snap onto a plate side slanted a vertical lattice edge so the bottom crease passed 0.9 eps from it; S8 had no node on the crease there and filled it with a sub-eps chamfer that pinned the crease for S9. Both matrices, no status change: exact a8 AR>10 1,677 -> 378 (worst 1,924 -> 130), a7b 37 -> 1, a7a 70 -> 34; approximate a7b worst 122 -> 10.0. Cost: p1 exact AR>10 +200 (of 26,410), on-surface -2.5e-5; a8_r +22. |
 | `snapped_to_doc` | `src/meshgen/snap.rs:1841` | Encodes the snapped lattice as the `s07_snapped` snapshot VTU. |
 
 ### G6-2..G6-5 cut (S8)

@@ -954,6 +954,95 @@ impl NodeTets {
 // Side effects: None.
 // Notes: Exact: `orient3d` signs only, per the numerics freeze's S7 "snap would invert" row. A tet
 //   that becomes exactly degenerate counts as a rejection - zero volume is not a mesh.
+// AI-FUNC-SUMMARY: Squared distance between segments [p0, p1] and [q0, q1] (clamped closest points); returns f64; side effects: none.
+fn segment_distance_sq(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> f64 {
+    let (d1, d2, r) = (p1.sub(p0), q1.sub(q0), p0.sub(q0));
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let (mut s, mut t);
+    if a <= f64::MIN_POSITIVE && e <= f64::MIN_POSITIVE {
+        return r.dot(r);
+    }
+    if a <= f64::MIN_POSITIVE {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = d1.dot(r);
+        if e <= f64::MIN_POSITIVE {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            s = if denom > 0.0 { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+        }
+    }
+    let d = p0.add(d1.scale(s)).sub(q0.add(d2.scale(t)));
+    d.dot(d)
+}
+
+// AI-FUNC-SUMMARY:
+// Purpose: Whether moving `node` to `target` brings one of its lattice edges within the coincidence
+//   tolerance of a locked curve segment it neither touches nor was already that close to.
+// Inputs: positions, tets and the node's incident tets, the move, the locked curve segments, eps.
+// Returns: true when the move would create such a near-miss.
+// Side effects: None.
+// Notes: a7a's plate: a surface snap of a node 1 % of an edge onto the plate side slanted a vertical
+//   lattice edge so that the bottom crease passed 0.9 eps from it. S8 then has no node on the crease
+//   there (the face's crossing on the edge is the nearest mesh point) and fills the gap with a
+//   sub-eps chamfer that pins every crease node near it for S9. An edge the curve actually meets
+//   (distance below a thousandth of eps) is not a near-miss.
+fn snap_slants_past_curve(
+    nodes: &[Vec3],
+    tets: &[[u32; 4]],
+    incident: &[u32],
+    node: u32,
+    target: Vec3,
+    segments: &[(Vec3, Vec3)],
+    eps: f64,
+) -> bool {
+    if segments.is_empty() || eps <= 0.0 {
+        return false;
+    }
+    let touch = (1.0e-3 * eps) * (1.0e-3 * eps);
+    let near = eps * eps;
+    let from = nodes[node as usize];
+    let mut others: Vec<u32> = Vec::new();
+    for index in incident {
+        for w in tets[*index as usize] {
+            if w != node && !others.contains(&w) {
+                others.push(w);
+            }
+        }
+    }
+    for w in others {
+        let pw = nodes[w as usize];
+        let lo = Vec3::new(pw.x.min(target.x).min(from.x) - eps, pw.y.min(target.y).min(from.y) - eps, pw.z.min(target.z).min(from.z) - eps);
+        let hi = Vec3::new(pw.x.max(target.x).max(from.x) + eps, pw.y.max(target.y).max(from.y) + eps, pw.z.max(target.z).max(from.z) + eps);
+        for (a, b) in segments {
+            if a.x.max(b.x) < lo.x || a.x.min(b.x) > hi.x || a.y.max(b.y) < lo.y || a.y.min(b.y) > hi.y || a.z.max(b.z) < lo.z || a.z.min(b.z) > hi.z {
+                continue;
+            }
+            let after = segment_distance_sq(target, pw, *a, *b);
+            if after <= touch || after >= near {
+                continue;
+            }
+            if segment_distance_sq(from, pw, *a, *b) < near {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
 pub fn move_preserves_orientation(
     nodes: &[Vec3],
     tets: &[[u32; 4]],
@@ -1583,6 +1672,12 @@ pub fn snap_lattice(
 
     for proposal in proposals {
         let node = proposal.node;
+        if proposal.kind == TargetKind::Surface
+            && snap_slants_past_curve(&nodes, &lattice.tets, incidence.of(node), node, proposal.target, &geometry.segments, options.eps)
+        {
+            stats.n_rejected += 1;
+            continue;
+        }
         if !move_preserves_orientation(
             &nodes,
             &lattice.tets,
@@ -1645,7 +1740,9 @@ pub fn snap_lattice(
             stats.n_recheck_residual += 1;
             continue;
         }
-        if !move_preserves_orientation(&nodes, &lattice.tets, incidence.of(node), node, target) {
+        if !move_preserves_orientation(&nodes, &lattice.tets, incidence.of(node), node, target)
+            || snap_slants_past_curve(&nodes, &lattice.tets, incidence.of(node), node, target, &geometry.segments, options.eps)
+        {
             stats.n_rejected += 1;
             stats.n_recheck_residual += 1;
             continue;

@@ -731,6 +731,7 @@
 | `snap_lattice` | 网格生成 | `src/meshgen/snap.rs:1485` | S7：捕获角点与特征曲线、提升近端点交点、复核，并给出最终交点表。 |
 | `unique_edges` | 网格生成 | `src/meshgen/snap.rs:887` | 晶格的去重边集合，每条以升序节点对表示。 |
 | `move_preserves_orientation` | 网格生成 | `src/meshgen/snap.rs:957` | ARB-10 的精确判据：移动某节点后其所有相邻四面体是否仍为正定向。 |
+| `snap_slants_past_curve` | 网格生成 | `src/meshgen/snap.rs` | S7 对曲面吸附与复检提升的守卫：若移动使节点的某条格边离一段锁定曲线的距离落在 (1e-3 eps, eps) 之间、而移动前并不在 eps 以内，则拒绝。a7a：一次 1 % 的侧面吸附使竖直格边变斜，板底锐边从离它 0.9 eps 处穿过；S8 在那里没有锐边节点，用 eps 以下的倒角面填补，把锐边钉住，S9 无法处理。两档全矩阵无状态变化：精确 a8 AR>10 1,677 → 378（最差 1,924 → 130）、a7b 37 → 1、a7a 70 → 34；近似 a7b 最差 122 → 10.0。代价：p1 精确 AR>10 +200（共 26,410）、贴面率 −2.5e-5；a8_r +22。 |
 | `snapped_to_doc` | 网格生成 | `src/meshgen/snap.rs:1841` | 将吸附后的晶格编码为 `s07_snapped` 快照 VTU。 |
 | `cdt_piece` | 网格生成 | `src/meshgen/cut.rs:10290` | 用 `cdt::constrained_tets` 对从质心看不是星形的闭合 §7.6 片段做四面体化，只用片段自身的节点（不新增节点，J1 成立）；仅当每个四面体都能定向且体积与片段自身相差不超过 1e-9 时接受。`split_escalated_cell` 用它代替拒绝分割，调用方用它代替质心扇形。 |
 | `pierces_shared_by_an_edge` | 网格生成 | `src/meshgen/cut.rs:9929` | 共享一条边的两个面在 `[V2]` 重复节点界限（`DUPLICATE_NODE_FRAC`，对角线的 1e-6）内都报告的穿透点条目；`curve_pierce_points`（现在接收该界限）对两个面都丢弃它们，因为这样的点位于边上，按面内化会产生重合的中心点——a3 的立方体角点离棋盘格面对角线 2.4e-8，造成 17 个重复节点（`[V2]`）和 `[V9]` 角点失败。只被一个面报告的真正近边穿透点保留。 |

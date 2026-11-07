@@ -120,6 +120,7 @@ S0、S1 与 G2-1 至 G2-5 已实现。流水线在 S0 前按区域对角线归�
 | `snap_lattice` | `src/meshgen/snap.rs:1485` | 运行 S7——特征捕获、条带提升、重检趟以及最终的交点列表。 |
 | `unique_edges` | `src/meshgen/snap.rs:887` | 晶格的唯一边集合，以升序节点对表示（并行映射、并行排序、去重）。 |
 | `move_preserves_orientation` | `src/meshgen/snap.rs:957` | 精确的 ARB-10 测试：移动一个节点后，其每个相邻四面体是否仍为正定向。 |
+| `snap_slants_past_curve` | `src/meshgen/snap.rs` | S7 对曲面吸附与复检提升的守卫：若移动使节点的某条格边离一段锁定曲线的距离落在 (1e-3 eps, eps) 之间、而移动前并不在 eps 以内，则拒绝。a7a：一次 1 % 的侧面吸附使竖直格边变斜，板底锐边从离它 0.9 eps 处穿过；S8 在那里没有锐边节点，用 eps 以下的倒角面填补，把锐边钉住，S9 无法处理。两档全矩阵无状态变化：精确 a8 AR>10 1,677 → 378（最差 1,924 → 130）、a7b 37 → 1、a7a 70 → 34；近似 a7b 最差 122 → 10.0。代价：p1 精确 AR>10 +200（共 26,410）、贴面率 −2.5e-5；a8_r +22。 |
 | `snapped_to_doc` | `src/meshgen/snap.rs:1841` | 将吸附后的晶格编码为 `s07_snapped` 快照 VTU。 |
 
 ### G6-2..G6-5 切割（S8）
