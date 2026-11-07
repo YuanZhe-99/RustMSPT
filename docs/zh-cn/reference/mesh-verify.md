@@ -194,3 +194,5 @@ uv run data/fixtures/vtu/generate_fixtures.py data/fixtures/vtu
 - [`SPEC_meshgen_numerics.md`](../../../SPEC_meshgen_numerics.md) —— 谓词清单与 `predicates.rs` 实现的算术规则。
 - [`SPEC_meshgen_geometry.md`](../../../SPEC_meshgen_geometry.md) —— 定向约定与基准夹具所用的晶格模板。
 - [mesh-render-and-vtu.md](mesh-render-and-vtu.md) —— VTU 读写器与消费带注解网格的渲染器。
+
+**2026-11-07（业主）。** `[V13]` 对偏差整体在本次运行 `CoincidenceEps` 以内的问题改报 `V13.within_eps`（WARN；指标 `within_eps_faces`、`within_eps_inputs`），不再报 `V13.off_surface` / `V13.not_contained` / `V13.boundary_missing`（FAIL）：面按其最差角点判，未覆盖的输入面片则要求其每个采样点在 `CoincidenceEps` 内都有材料边界面。测得的比例（on、contained、covered）不变；没有 `CoincidenceEps` 时仍按严格判定。`[V4]` 另按业主的质量目标对整张网格计数：`aspect_ratio_over_5`、`aspect_ratio_over_10`、`dihedral_below_10_deg`、`dihedral_below_5_deg`（仅计数，节的状态仍按可配置门槛）。

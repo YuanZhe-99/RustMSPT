@@ -178,6 +178,16 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     const conform = ["V1", "V2", "V3"].map((k) => c.checks[k] && c.checks[k].status).filter(Boolean);
     const cs = conform.includes("FAIL") ? "FAIL" : (conform.length ? "PASS" : "SKIPPED");
     out.push(`<span class="chip ${cs}" title="[V1]–[V3] 共形">共形</span>`);
+    // Quality targets (owner, 2026-11-07): max AR > 5 warns, > 10 fails; min dihedral < 10 deg
+    // warns, < 5 deg fails.
+    const v4 = c.checks.V4;
+    if (v4 && v4.worst_aspect_ratio !== undefined) {
+      const ar = v4.worst_aspect_ratio, dh = v4.min_dihedral_deg;
+      const arS = ar > 10 ? "FAIL" : ar > 5 ? "WARN" : "PASS";
+      const dhS = dh < 5 ? "FAIL" : dh < 10 ? "WARN" : "PASS";
+      out.push(`<span class="chip ${arS}" title="最大 AR（>5 报警，>10 失败）">AR ${ar >= 1000 ? ar.toExponential(1) : ar.toFixed(1)}</span>`);
+      out.push(`<span class="chip ${dhS}" title="最小二面角（<10° 报警，<5° 失败）">∠ ${dh.toFixed(1)}°</span>`);
+    }
     const v13 = c.checks.V13;
     if (v13 && v13.on_surface_area_frac !== undefined) {
       out.push(`<span class="chip ${v13.status}" title="[V13] 材料边界落在输入曲面上的面积比">${(100 * v13.on_surface_area_frac).toFixed(3)}%</span>`);
@@ -398,7 +408,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
       return `<div class="check"><b>[${k}] ${NAMES[k] || ""}</b><span class="s ${ck.status}">${ck.status}</span><span class="m">${extra}</span></div>`;
     }).join("");
     el("card").innerHTML = `<h2>${c.case} · ${DESC[c.case] || ""}</h2>
-      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span>${c.perf ? `<span title="网格生成墙钟（各阶段 [STAGE-TIME] 之和，8 线程）：S0–S7 准备与分辨率、S8 切割、S9 质量、输出">耗时 <b class="mono">${c.perf.total_s.toFixed(1)} s</b>（S0–S7 ${(c.perf.stages_s["S0-S7"] || 0).toFixed(1)} · S8 ${(c.perf.stages_s.S8 || 0).toFixed(1)} · S9 ${(c.perf.stages_s.S9 || 0).toFixed(1)} · 输出 ${(c.perf.stages_s.out || 0).toFixed(1)}）</span><span title="网格生成进程的峰值常驻内存">峰值内存 <b class="mono">${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}</b>${c.perf.peak_mb && c.tets ? `（${Math.round(c.perf.peak_mb * 1e6 / c.tets).toLocaleString()} B/四面体）` : ""}</span>` : ""}<span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
+      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span>${c.checks.V4 && c.checks.V4.worst_aspect_ratio !== undefined ? `<span title="质量目标：最大 AR >5 报警、>10 失败；最小二面角 <10° 报警、<5° 失败">最大 AR <b class="mono">${c.checks.V4.worst_aspect_ratio.toPrecision(3)}</b>${c.checks.V4.aspect_ratio_over_5 !== undefined ? `（AR>5：${c.checks.V4.aspect_ratio_over_5.toLocaleString()} 个，>10：${c.checks.V4.aspect_ratio_over_10.toLocaleString()} 个）` : ""} · 最小二面角 <b class="mono">${c.checks.V4.min_dihedral_deg.toFixed(2)}°</b>${c.checks.V4.dihedral_below_10_deg !== undefined ? `（<10°：${c.checks.V4.dihedral_below_10_deg.toLocaleString()} 个，<5°：${c.checks.V4.dihedral_below_5_deg.toLocaleString()} 个）` : ""}</span>` : ""}${c.perf ? `<span title="网格生成墙钟（各阶段 [STAGE-TIME] 之和，8 线程）：S0–S7 准备与分辨率、S8 切割、S9 质量、输出">耗时 <b class="mono">${c.perf.total_s.toFixed(1)} s</b>（S0–S7 ${(c.perf.stages_s["S0-S7"] || 0).toFixed(1)} · S8 ${(c.perf.stages_s.S8 || 0).toFixed(1)} · S9 ${(c.perf.stages_s.S9 || 0).toFixed(1)} · 输出 ${(c.perf.stages_s.out || 0).toFixed(1)}）</span><span title="网格生成进程的峰值常驻内存">峰值内存 <b class="mono">${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}</b>${c.perf.peak_mb && c.tets ? `（${Math.round(c.perf.peak_mb * 1e6 / c.tets).toLocaleString()} B/四面体）` : ""}</span>` : ""}<span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
       <div class="checks">${items}</div>
       <p class="note">材料边界按两侧区域中组分更多的一侧着色；红色线框为输入 STL。剖面显示中截面上每个被切四面体留下的多边形（按区域填色，黑线为单元边），同时在该平面处裁掉边界的一侧。</p>`;
   }

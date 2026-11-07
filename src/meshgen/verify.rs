@@ -1779,6 +1779,11 @@ fn check_v4(
     let mut min_sj = f64::INFINITY;
     let mut ar_over = 0usize;
     let mut low_dihedral = 0usize;
+    // The owner's quality targets (2026-11-07), counted at fixed values beside the configurable
+    // gates: max AR above 5 warns and above 10 fails; min dihedral below 10 deg warns and below
+    // 5 deg fails. Counts only - the section's status still follows the gates.
+    let (mut ar_over_5, mut ar_over_10, mut dihedral_below_10, mut dihedral_below_5) = (0usize, 0usize, 0usize, 0usize);
+    let (cos_10, cos_5) = (10.0f64.to_radians().cos(), 5.0f64.to_radians().cos());
     // gate on cosine, not on the reported degrees (SPEC_meshgen_numerics §8.1 rule 4)
     let low_cos = gates.low_dihedral_deg.to_radians().cos();
     let floor_cos = gates.min_dihedral_deg.to_radians().cos();
@@ -1795,6 +1800,10 @@ fn check_v4(
         if q.max_dihedral_cos > low_cos {
             low_dihedral += 1;
         }
+        ar_over_5 += usize::from(q.aspect_ratio > 5.0);
+        ar_over_10 += usize::from(q.aspect_ratio > 10.0);
+        dihedral_below_10 += usize::from(q.max_dihedral_cos > cos_10);
+        dihedral_below_5 += usize::from(q.max_dihedral_cos > cos_5);
         if q.max_dihedral_cos > floor_cos {
             below_floor += 1;
             below_floor_tets.push(i);
@@ -1894,6 +1903,10 @@ fn check_v4(
     s.metric("min_scaled_jacobian", min_sj);
     s.metric("aspect_ratio_over_gate", ar_over as f64);
     s.metric("below_low_dihedral", low_dihedral as f64);
+    s.metric("aspect_ratio_over_5", ar_over_5 as f64);
+    s.metric("aspect_ratio_over_10", ar_over_10 as f64);
+    s.metric("dihedral_below_10_deg", dihedral_below_10 as f64);
+    s.metric("dihedral_below_5_deg", dihedral_below_5 as f64);
     s.metric("below_floor_input_forced", forced.len() as f64);
     s
 }
@@ -6018,6 +6031,15 @@ fn check_v13(
     // nonzero rather than against a tolerance on how much is allowed; `interface_on_surface_frac`
     // is only the numerical width of the word "on", and cut nodes that really are on the surface
     // measure ~1e-15 against it.
+    // **A deviation within the run's coincidence tolerance is a weld-scale loss, reported, not
+    // failed** (owner, 2026-11-07, after inspecting a3 bg8 L0: the faces left chamfer the
+    // cube-sphere crease by ~1e-4). `CoincidenceEps` is what the mesher itself treats as one point;
+    // absent, the check stays exact. The measured shares above are unchanged - only how a finding
+    // that never leaves `eps` is graded.
+    let coincidence = field_f64(view.doc, "CoincidenceEps").first().copied().filter(|e| *e > 0.0);
+    let within_eps = |deviation: f64| coincidence.is_some_and(|e| deviation <= e);
+    let eps_grade = if envelope { Severity::Info } else { Severity::Warn };
+    let mut within_eps_faces = 0usize;
     if all.on_surface_area < all.area {
         let mut worst: Vec<&BoundaryFace> = boundary
             .iter()
@@ -6028,10 +6050,11 @@ fn check_v13(
                 .partial_cmp(&(a.deviation_max / a.local_h.max(f64::MIN_POSITIVE)))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        let all_within = worst.iter().all(|f| within_eps(f.deviation_max));
         s.push(
             VerifyItem::bare(
-                exact_fail,
-                "V13.off_surface",
+                if all_within { eps_grade } else { exact_fail },
+                if all_within { "V13.within_eps" } else { "V13.off_surface" },
                 format!(
                     "{:.2}% of the material-boundary area is not anchored to the input surface \
                      (worst face has a corner {:.3e} away, {:.1}% of its own edge length; \
@@ -6048,9 +6071,13 @@ fn check_v13(
             cap,
         );
         for f in worst.iter() {
+            let eps_scale = within_eps(f.deviation_max);
+            if eps_scale {
+                within_eps_faces += 1;
+            }
             let mut item = VerifyItem::bare(
-                exact_fail,
-                "V13.off_surface",
+                if eps_scale { eps_grade } else { exact_fail },
+                if eps_scale { "V13.within_eps" } else { "V13.off_surface" },
                 format!(
                     "a material-boundary face of area {:.3e} has a corner {:.3e} ({:.1}% of its \
                      own edge length) off component {}'s surface",
@@ -6108,9 +6135,13 @@ fn check_v13(
     s.metric("input_triangles_buried_in_own_union", cover.buried as f64);
     for (i, frac) in &cover.not_contained {
         let f = &boundary[*i];
+        let eps_scale = within_eps(f.deviation_max);
+        if eps_scale {
+            within_eps_faces += 1;
+        }
         let mut item = VerifyItem::bare(
-            exact_fail,
-            "V13.not_contained",
+            if eps_scale { eps_grade } else { exact_fail },
+            if eps_scale { "V13.within_eps" } else { "V13.not_contained" },
             format!(
                 "a material-boundary face of area {:.3e} is {:.1}% outside the union of the input's \
                  facets: no input facet coplanar with it covers it (a face across a crease, or off \
@@ -6123,10 +6154,41 @@ fn check_v13(
         item.coordinates.push(f.centroid);
         s.push(item, cap);
     }
+    // An input facet counts as weld-scale when every sample of it has a material-boundary face
+    // within `CoincidenceEps`: the surface is there, a weld's width away.
+    let mesh_faces = coincidence.map(|_| {
+        let pts = &view.doc.points;
+        TriIndex::build(
+            boundary
+                .iter()
+                .map(|f| [pts[f.nodes[0]], pts[f.nodes[1]], pts[f.nodes[2]]])
+                .chain(tagged.iter().map(|n| [pts[n[0]], pts[n[1]], pts[n[2]]]))
+                .collect(),
+        )
+    });
+    let mut within_eps_inputs = 0usize;
     for (x, t, frac, centroid) in &cover.uncovered_inputs {
+        let eps_scale = match (coincidence, mesh_faces.as_ref()) {
+            (Some(e), Some(index)) => surfaces
+                .get(*x)
+                .and_then(|c| c.tris.get(*t))
+                .is_some_and(|tri| {
+                    tri_samples(*tri, 6).iter().all(|p| {
+                        let pad = Vec3::new(e, e, e);
+                        index
+                            .within(p.sub(pad), p.add(pad))
+                            .iter()
+                            .any(|q| point_triangle_dist2(*p, q[0], q[1], q[2]) <= e * e)
+                    })
+                }),
+            _ => false,
+        };
+        if eps_scale {
+            within_eps_inputs += 1;
+        }
         let mut item = VerifyItem::bare(
-            exact_fail,
-            "V13.boundary_missing",
+            if eps_scale { eps_grade } else { exact_fail },
+            if eps_scale { "V13.within_eps" } else { "V13.boundary_missing" },
             format!(
                 "input facet {t} of component {} is {:.1}% uncovered by the mesh's boundary: \
                  the surface is there in the input and not in the mesh",
@@ -6137,6 +6199,8 @@ fn check_v13(
         item.coordinates.push(*centroid);
         s.push(item, cap);
     }
+    s.metric("within_eps_faces", within_eps_faces as f64);
+    s.metric("within_eps_inputs", within_eps_inputs as f64);
     if envelope {
         let delta = field_f64(view.doc, "FidelityDelta").first().copied().unwrap_or(0.0);
         check_envelope(view, &boundary, surfaces, &per_component, delta, &mut s, cap);
