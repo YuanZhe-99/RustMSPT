@@ -3114,6 +3114,9 @@ pub fn fan_facet_without_slivers(facet: &[u32], points: &[Vec3]) -> Vec<[u32; 3]
 const FRONT_BUDGET: usize = 250_000;
 /// Interior points the front is retried with before the piece is refused (plan M-2.3).
 const FRONT_STEINER_TRIES: usize = 200;
+/// A loop two pieces share is patched around an interior point only when every vertex lies within
+/// this fraction of the loop's size from the neighbouring cap's plane (plan M-2.3).
+const LOOP_PLANAR_FRAC: f64 = 0.05;
 /// Work all of one piece's retries with an interior point share (plan M-2.3).
 const FRONT_STEINER_STATES: usize = 2_500_000;
 
@@ -3742,7 +3745,8 @@ fn sorted_tri(t: [u32; 3]) -> [u32; 3] {
 
 // AI-FUNC-SUMMARY:
 // Purpose: A triangle fan closing the one simple loop two pieces are both open along.
-// Inputs: the open edges, the two pieces, the cell's boundary triangles, and the points.
+// Inputs: the open edges, the two pieces, the cell's boundary triangles, the points, and an optional
+//   interior point already in `points` to fan from instead of the loop's own vertices.
 // Returns: the patch triangles, or None when the open edges are not one simple loop or no apex
 //   fans it cleanly.
 // Side effects: None.
@@ -3756,6 +3760,7 @@ fn loop_patch(
     second: &[[u32; 3]],
     boundary: &[[u32; 3]],
     points: &[Vec3],
+    centre: Option<u32>,
 ) -> Option<Vec<[u32; 3]>> {
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for e in open {
@@ -3795,10 +3800,16 @@ fn loop_patch(
         })
     };
     let n = cycle.len();
-    'apex: for k in 0..n {
-        let mut patch = Vec::with_capacity(n - 2);
-        for j in 1..n - 1 {
-            let t = [cycle[k], cycle[(k + j) % n], cycle[(k + j + 1) % n]];
+    let fans: Vec<Vec<[u32; 3]>> = match centre {
+        // One interior point: a fan from it over every edge of the loop.
+        Some(c) => vec![(0..n).map(|j| [c, cycle[j], cycle[(j + 1) % n]]).collect()],
+        None => (0..n)
+            .map(|k| (1..n - 1).map(|j| [cycle[k], cycle[(k + j) % n], cycle[(k + j + 1) % n]]).collect())
+            .collect(),
+    };
+    'apex: for fan in fans {
+        let mut patch = Vec::with_capacity(fan.len());
+        for t in fan {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             let normal = b.sub(a).cross(c.sub(a));
             if normal.dot(normal) <= 0.0 || present.contains(&sorted_tri(t)) || in_frozen_face(t) {
@@ -4427,7 +4438,70 @@ pub fn facet_split_fan(
             // shares an edge with, so nothing lands in a frozen cell face - and give the patch to
             // both. Kept only when both pieces then close; the partition check below still has
             // the last word. Otherwise the two are merged as before.
-            if let Some(patch) = loop_patch(&open_a, &pieces[a], &pieces[b], boundary, points) {
+            let mut interior: Option<u32> = None;
+            let mut found = loop_patch(&open_a, &pieces[a], &pieces[b], boundary, points, None);
+            'interior: {
+            if found.is_none() {
+                // No fan from the loop's own vertices: one point at the mean of the loop's vertices,
+                // which lies inside the cell whenever any of them does (a3 bg8 L0 cell 1122).
+                let mut ids: Vec<u32> = open_a.iter().flatten().copied().collect();
+                ids.sort_unstable();
+                ids.dedup();
+                let mean = ids
+                    .iter()
+                    .fold(Vec3::new(0.0, 0.0, 0.0), |s, i| s.add(points[*i as usize]))
+                    .scale(1.0 / ids.len().max(1) as f64);
+                // The patch is a piece of the cut, so its point belongs on the surface: onto the
+                // plane of the first cap triangle (key order) sharing an edge with the loop. A mean
+                // left off the surface anchors the patch's corner off it (a8 bg12 L0: on-surface
+                // share 98.343 -> 97.585 % before this).
+                let neighbour = caps
+                    .iter()
+                    .flatten()
+                    .filter(|t| (0..3).any(|k| {
+                        let (x, y) = (t[k], t[(k + 1) % 3]);
+                        open_a.contains(&if x <= y { [x, y] } else { [y, x] })
+                    }))
+                    .min_by_key(|t| sorted_tri(**t))
+                    .copied();
+                // Only a loop lying (nearly) in that cap triangle's plane is a hole IN the surface;
+                // a loop bent across several facets (a8's crossing struts) would put the patch off
+                // it - a8 bg12 L0 lost 0.8 points of on-surface share and gained 0.9 % misattributed
+                // volume when every loop was patched. Measured, the two populations sit far apart:
+                // a3 cell 1122's loop is off the plane by 1.7 % of its size, a8's by 26-111 %.
+                let planar = neighbour.and_then(|t| {
+                    let [p0, p1, p2] = t.map(|i| points[i as usize]);
+                    let n = p1.sub(p0).cross(p2.sub(p0));
+                    let l2 = n.dot(n);
+                    if l2 <= 0.0 {
+                        return None;
+                    }
+                    let reach = ids
+                        .iter()
+                        .map(|i| points[*i as usize].sub(mean).dot(points[*i as usize].sub(mean)).sqrt())
+                        .fold(0.0f64, f64::max);
+                    let off = ids
+                        .iter()
+                        .map(|i| (points[*i as usize].sub(p0).dot(n) / l2.sqrt()).abs())
+                        .fold(0.0f64, f64::max);
+                    (off <= LOOP_PLANAR_FRAC * reach.max(f64::MIN_POSITIVE))
+                        .then(|| mean.sub(n.scale(mean.sub(p0).dot(n) / l2)))
+                });
+                let Some(mean) = planar else {
+                    found = None;
+                    break 'interior;
+                };
+                let id = points.len() as u32;
+                points.push(mean);
+                found = loop_patch(&open_a, &pieces[a], &pieces[b], boundary, points, Some(id));
+                if found.is_some() {
+                    interior = Some(id);
+                } else {
+                    points.pop();
+                }
+            }
+            }
+            if let Some(patch) = found {
                 let mut with_a = pieces[a].clone();
                 let mut with_b = pieces[b].clone();
                 with_a.extend(patch.iter().copied());
@@ -4435,8 +4509,15 @@ pub fn facet_split_fan(
                 if open_set(&with_a).is_empty() && open_set(&with_b).is_empty() {
                     pieces[a] = with_a;
                     pieces[b] = with_b;
-                    note_split("two pieces open along the same loop were closed by one patch");
+                    note_split(if interior.is_some() {
+                        "two pieces open along the same loop were closed by a patch around one interior point"
+                    } else {
+                        "two pieces open along the same loop were closed by one patch"
+                    });
                     continue 'pairs;
+                }
+                if interior.is_some() {
+                    points.pop();
                 }
             }
             let keys_b: BTreeMap<[u32; 3], usize> = pieces[b]
