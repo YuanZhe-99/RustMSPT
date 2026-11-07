@@ -196,3 +196,7 @@ uv run data/fixtures/vtu/generate_fixtures.py data/fixtures/vtu
 - [mesh-render-and-vtu.md](mesh-render-and-vtu.md) —— VTU 读写器与消费带注解网格的渲染器。
 
 **2026-11-07（业主）。** `[V13]` 对偏差整体在本次运行 `CoincidenceEps` 以内的问题改报 `V13.within_eps`（WARN；指标 `within_eps_faces`、`within_eps_inputs`），不再报 `V13.off_surface` / `V13.not_contained` / `V13.boundary_missing`（FAIL）：面按其最差角点判，未覆盖的输入面片则要求其每个采样点在 `CoincidenceEps` 内都有材料边界面。测得的比例（on、contained、covered）不变；没有 `CoincidenceEps` 时仍按严格判定。`[V4]` 另按业主的质量目标对整张网格计数：`aspect_ratio_over_5`、`aspect_ratio_over_10`、`dihedral_below_10_deg`、`dihedral_below_5_deg`（仅计数，节的状态仍按可配置门槛）。
+
+**2026-11-07（业主：以近似模式为质量主路径）。** 近似模式运行（`fidelity.mode: approximate` 且未设 strategy）在第 11 阶段文档上写入 `FidelityProfile` = 2 与 `FidelityDelta` = `tolerance_frac` × 域对角线。`[V13]` 对偏差在 `max(CoincidenceEps, FidelityDelta)` 以内的问题改报 WARN：在 `CoincidenceEps` 以内报 `V13.within_eps`，否则报 `V13.within_tolerance`。超出界限仍按精确代码判 FAIL；测得的比例不变。验收脚本新增 `--approx TOL`。
+
+**2026-11-07，业主目标所用的 AR。** `aspect_ratio_over_5`、`aspect_ratio_over_10` 改按业主的 AR 计数（2026-10-18：Abaqus 定义，最长边/最短高，正四面体为 1；即 `improve::aspect_ratio`，S9 优化的正是它），最大值报为 `worst_abaqus_aspect_ratio`。`worst_aspect_ratio` 与可配置的 `[V4]` 门槛仍用 `TetQuality` 的外接球半径/(3×内切球半径)。两者在矩阵最差单元上相差 5 到 500 倍（a1 近似模式：39 对 208），所以此前的计数并不是业主的门槛。

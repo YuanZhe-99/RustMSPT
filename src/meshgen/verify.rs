@@ -1781,7 +1781,13 @@ fn check_v4(
     let mut low_dihedral = 0usize;
     // The owner's quality targets (2026-11-07), counted at fixed values beside the configurable
     // gates: max AR above 5 warns and above 10 fails; min dihedral below 10 deg warns and below
-    // 5 deg fails. Counts only - the section's status still follows the gates.
+    // 5 deg fails. Counts only - the section's status still follows the gates. The AR here is the
+    // owner's (2026-10-18: Abaqus-style, longest edge over shortest altitude, regular tet 1), the
+    // one S9 optimises - not `TetQuality`'s circumradius over three inradii, which the gates and
+    // `worst_aspect_ratio` keep. The two differ 5x to 500x on the matrix's worst tets.
+    use rayon::prelude::*;
+    let abaqus: Vec<f64> = view.tets.par_iter().map(|&c| crate::meshgen::improve::aspect_ratio(view.tet_points(c))).collect();
+    let worst_abaqus = abaqus.iter().copied().fold(0.0f64, f64::max);
     let (mut ar_over_5, mut ar_over_10, mut dihedral_below_10, mut dihedral_below_5) = (0usize, 0usize, 0usize, 0usize);
     let (cos_10, cos_5) = (10.0f64.to_radians().cos(), 5.0f64.to_radians().cos());
     // gate on cosine, not on the reported degrees (SPEC_meshgen_numerics §8.1 rule 4)
@@ -1800,8 +1806,8 @@ fn check_v4(
         if q.max_dihedral_cos > low_cos {
             low_dihedral += 1;
         }
-        ar_over_5 += usize::from(q.aspect_ratio > 5.0);
-        ar_over_10 += usize::from(q.aspect_ratio > 10.0);
+        ar_over_5 += usize::from(abaqus[i] > 5.0);
+        ar_over_10 += usize::from(abaqus[i] > 10.0);
         dihedral_below_10 += usize::from(q.max_dihedral_cos > cos_10);
         dihedral_below_5 += usize::from(q.max_dihedral_cos > cos_5);
         if q.max_dihedral_cos > floor_cos {
@@ -1903,6 +1909,7 @@ fn check_v4(
     s.metric("min_scaled_jacobian", min_sj);
     s.metric("aspect_ratio_over_gate", ar_over as f64);
     s.metric("below_low_dihedral", low_dihedral as f64);
+    s.metric("worst_abaqus_aspect_ratio", worst_abaqus);
     s.metric("aspect_ratio_over_5", ar_over_5 as f64);
     s.metric("aspect_ratio_over_10", ar_over_10 as f64);
     s.metric("dihedral_below_10_deg", dihedral_below_10 as f64);
@@ -6036,8 +6043,22 @@ fn check_v13(
     // cube-sphere crease by ~1e-4). `CoincidenceEps` is what the mesher itself treats as one point;
     // absent, the check stays exact. The measured shares above are unchanged - only how a finding
     // that never leaves `eps` is graded.
-    let coincidence = field_f64(view.doc, "CoincidenceEps").first().copied().filter(|e| *e > 0.0);
+    let eps_only = field_f64(view.doc, "CoincidenceEps").first().copied().filter(|e| *e > 0.0);
+    // Approximate mode (`FidelityProfile` 2, owner 2026-11-07): smooth surfaces are held to the
+    // input within `FidelityDelta`, so a deviation inside that bound is the profile working as
+    // specified - graded like an eps-scale one, under its own code.
+    let tolerance = (field_i64(view.doc, "FidelityProfile").first() == Some(&2))
+        .then(|| field_f64(view.doc, "FidelityDelta").first().copied())
+        .flatten()
+        .filter(|d| *d > 0.0);
+    let coincidence = match (eps_only, tolerance) {
+        (Some(e), Some(d)) => Some(e.max(d)),
+        (e, d) => e.or(d),
+    };
     let within_eps = |deviation: f64| coincidence.is_some_and(|e| deviation <= e);
+    let graded_code = |deviation: f64| {
+        if eps_only.is_some_and(|e| deviation <= e) { "V13.within_eps" } else { "V13.within_tolerance" }
+    };
     let eps_grade = if envelope { Severity::Info } else { Severity::Warn };
     let mut within_eps_faces = 0usize;
     if all.on_surface_area < all.area {
@@ -6054,7 +6075,7 @@ fn check_v13(
         s.push(
             VerifyItem::bare(
                 if all_within { eps_grade } else { exact_fail },
-                if all_within { "V13.within_eps" } else { "V13.off_surface" },
+                if all_within { graded_code(all.deviation_max) } else { "V13.off_surface" },
                 format!(
                     "{:.2}% of the material-boundary area is not anchored to the input surface \
                      (worst face has a corner {:.3e} away, {:.1}% of its own edge length; \
@@ -6077,7 +6098,7 @@ fn check_v13(
             }
             let mut item = VerifyItem::bare(
                 if eps_scale { eps_grade } else { exact_fail },
-                if eps_scale { "V13.within_eps" } else { "V13.off_surface" },
+                if eps_scale { graded_code(f.deviation_max) } else { "V13.off_surface" },
                 format!(
                     "a material-boundary face of area {:.3e} has a corner {:.3e} ({:.1}% of its \
                      own edge length) off component {}'s surface",
@@ -6141,7 +6162,7 @@ fn check_v13(
         }
         let mut item = VerifyItem::bare(
             if eps_scale { eps_grade } else { exact_fail },
-            if eps_scale { "V13.within_eps" } else { "V13.not_contained" },
+            if eps_scale { graded_code(f.deviation_max) } else { "V13.not_contained" },
             format!(
                 "a material-boundary face of area {:.3e} is {:.1}% outside the union of the input's \
                  facets: no input facet coplanar with it covers it (a face across a crease, or off \
@@ -6188,7 +6209,7 @@ fn check_v13(
         }
         let mut item = VerifyItem::bare(
             if eps_scale { eps_grade } else { exact_fail },
-            if eps_scale { "V13.within_eps" } else { "V13.boundary_missing" },
+            if eps_scale { if tolerance.is_some() { "V13.within_tolerance" } else { "V13.within_eps" } } else { "V13.boundary_missing" },
             format!(
                 "input facet {t} of component {} is {:.1}% uncovered by the mesh's boundary: \
                  the surface is there in the input and not in the mesh",

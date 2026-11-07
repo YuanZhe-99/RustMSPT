@@ -1815,7 +1815,9 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
     }
     stats.tets_after = mesh.alive.iter().filter(|a| **a).count();
     lap("count");
-    if stats.collapses > 0 {
+    // Any move changes the document: a flip replaces tets and a smoothing step moves a node, so
+    // writing back only after a collapse dropped every flip-only or smoothing-only run.
+    if stats.collapses + stats.flips + stats.smoothed > 0 {
         rebuild(doc, &mesh, &tet_cell, &face_cell, &curve_cell);
     }
     lap("rebuild");

@@ -59,6 +59,9 @@ CURVE_CELLS = 1.0
 # `--envelope TOL`: run the experimental feature-envelope profile (contracts §5.1) at TOL of the
 # diagonal, and verify with the frozen effective and reference surfaces it writes.
 ENVELOPE = None
+# `--approx TOL`: run approximate mode (contracts §5.1, owner 2026-11-07: the main path for
+# quality) at TOL of the diagonal; [V13] grades deviations within TOL as WARN.
+APPROX = None
 BIN = os.environ.get("RUSTMSPT_BIN", os.path.join(ROOT, "target", "release", "rustmspt"))
 
 # (case, input STLs, sizing overrides). A-6's h_max_frac 0.04 is not a taste: the limb
@@ -244,7 +247,13 @@ def write_config(case, stls, overrides):
         curve_cells=CURVE_CELLS,
         repair=overrides.get("repair", "conservative"),
         out=os.path.join(WORK, case + ".vtu"),
-        fidelity="" if ENVELOPE is None else "  fidelity: {{ mode: exact, tolerance_frac: {}, strategy: feature_envelope }}\n".format(ENVELOPE),
+        fidelity=(
+            "  fidelity: {{ mode: approximate, tolerance_frac: {} }}\n".format(APPROX)
+            if APPROX is not None
+            else ""
+            if ENVELOPE is None
+            else "  fidelity: {{ mode: exact, tolerance_frac: {}, strategy: feature_envelope }}\n".format(ENVELOPE)
+        ),
     )
     path = os.path.join(WORK, case + ".yaml")
     with open(path, "w") as f:
@@ -506,7 +515,11 @@ def main():
         del argv[at : at + 2]
         if PATH != "gated":
             sys.exit(f"--path must be gated (the one S8 path since plan M-3.2), not {PATH}")
-    global DIAG, CURVE_CELLS, ENVELOPE
+    global DIAG, CURVE_CELLS, ENVELOPE, APPROX
+    if "--approx" in argv:
+        at = argv.index("--approx")
+        APPROX = float(argv[at + 1])
+        del argv[at : at + 2]
     if "--envelope" in argv:
         at = argv.index("--envelope")
         ENVELOPE = float(argv[at + 1])

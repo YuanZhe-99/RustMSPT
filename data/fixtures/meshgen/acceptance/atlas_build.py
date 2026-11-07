@@ -137,7 +137,7 @@ def statuses(report):
             "duplicate_nodes", "hanging_nodes", "folded_faces", "boundary_leaks", "non_manifold_edges",
             "misattributed_cells", "region_adjacency_violations", "curve_nodes_missing_id", "partitions",
             "sheet_faces", "min_dihedral_deg", "max_aspect_ratio", "inp_elements", "worst_aspect_ratio",
-            "aspect_ratio_over_5", "aspect_ratio_over_10", "dihedral_below_10_deg", "dihedral_below_5_deg",
+            "worst_abaqus_aspect_ratio", "aspect_ratio_over_5", "aspect_ratio_over_10", "dihedral_below_10_deg", "dihedral_below_5_deg",
             "within_eps_faces", "within_eps_inputs")
             or k.endswith("_volume_error")}}
     return out

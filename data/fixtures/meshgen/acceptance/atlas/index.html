@@ -150,6 +150,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     ["自动尺寸（LS-5：background: auto + max_level: auto）", ["a1_bgautoLauto", "a2_bgautoLauto", "a3_bgautoLauto", "a4_bgautoLauto", "a7a_bgautoLauto", "a8_bgautoLauto", "a12_bgautoLauto", "p1_bgautoLauto"]],
     ["低级数扫描（LS-0：背景每轴 N 格 + 最大级数 L）", ["a3_bg8L0", "a1_bg12L0", "a2_bg12L0", "a3_bg12L1", "a4_bg12L0", "a7a_bg12L0", "a8_bg12L1"]],
     ["特征包络档（试验性，LS-2/LS-3：光滑面先在 δ=2.5e-3 内简化）", ["a1_env", "a3_env", "a4_env", "p1_env"]],
+    ["近似模式（M-5，质量主路径：光滑面节点可在 δ=2.5e-3·对角线内移动）", ["a1", "a2", "a3", "a4", "a6a", "a6b", "a7a", "a7b", "a8", "a6a_r", "a6b_r", "a7a_r", "a7b_r", "a8_r", "p1", "a3r", "a4b", "a5", "a9", "a11", "a12", "a13p", "a14a", "a14b", "a15", "a16"].map(n => n + "_approx")],
   ];
   const DESC = {
     a1_env: "a1，特征包络档：曲面 1,280→752 面，34,336 四面体（精确档 36,830），[V13] 按误差界通过", a3_env: "a3，特征包络档：曲面 1,700→约 800 面，129,188 四面体", a4_env: "a4，特征包络档：球面简化，单元集中在内嵌立方体", p1_env: "p1，特征包络档：曲面 15,412→6,804 面，1,468,384 四面体（精确档 1,558,812），气孔按自身尺寸约束；该档下仍有 1 个悬挂节点待决定修法",
@@ -182,7 +183,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     // warns, < 5 deg fails.
     const v4 = c.checks.V4;
     if (v4 && v4.worst_aspect_ratio !== undefined) {
-      const ar = v4.worst_aspect_ratio, dh = v4.min_dihedral_deg;
+      const ar = v4.worst_abaqus_aspect_ratio ?? v4.worst_aspect_ratio, dh = v4.min_dihedral_deg;
       const arS = ar > 10 ? "FAIL" : ar > 5 ? "WARN" : "PASS";
       const dhS = dh < 5 ? "FAIL" : dh < 10 ? "WARN" : "PASS";
       out.push(`<span class="chip ${arS}" title="最大 AR（>5 报警，>10 失败）">AR ${ar >= 1000 ? ar.toExponential(1) : ar.toFixed(1)}</span>`);
@@ -206,7 +207,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
       html.push(`<div class="group">${label}</div>`);
       for (const n of present) {
         const c = byName[n];
-        html.push(`<button class="case" id="case-${n}" data-case="${n}"><span class="name mono">${n}</span><span class="chips">${chipsFor(c)}</span><span class="sub">${DESC[n] || ""} · ${c.tets.toLocaleString()} 四面体${c.perf ? ` · ${c.perf.total_s.toFixed(1)} s · ${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}` : ""}</span></button>`);
+        html.push(`<button class="case" id="case-${n}" data-case="${n}"><span class="name mono">${n}</span><span class="chips">${chipsFor(c)}</span><span class="sub">${DESC[n] || (DESC[n.replace(/_approx$/, "")] ? DESC[n.replace(/_approx$/, "")] + "（近似）" : "")} · ${c.tets.toLocaleString()} 四面体${c.perf ? ` · ${c.perf.total_s.toFixed(1)} s · ${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}` : ""}</span></button>`);
       }
     }
     el("list").innerHTML = html.join("");
@@ -408,7 +409,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
       return `<div class="check"><b>[${k}] ${NAMES[k] || ""}</b><span class="s ${ck.status}">${ck.status}</span><span class="m">${extra}</span></div>`;
     }).join("");
     el("card").innerHTML = `<h2>${c.case} · ${DESC[c.case] || ""}</h2>
-      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span>${c.checks.V4 && c.checks.V4.worst_aspect_ratio !== undefined ? `<span title="质量目标：最大 AR >5 报警、>10 失败；最小二面角 <10° 报警、<5° 失败">最大 AR <b class="mono">${c.checks.V4.worst_aspect_ratio.toPrecision(3)}</b>${c.checks.V4.aspect_ratio_over_5 !== undefined ? `（AR>5：${c.checks.V4.aspect_ratio_over_5.toLocaleString()} 个，>10：${c.checks.V4.aspect_ratio_over_10.toLocaleString()} 个）` : ""} · 最小二面角 <b class="mono">${c.checks.V4.min_dihedral_deg.toFixed(2)}°</b>${c.checks.V4.dihedral_below_10_deg !== undefined ? `（<10°：${c.checks.V4.dihedral_below_10_deg.toLocaleString()} 个，<5°：${c.checks.V4.dihedral_below_5_deg.toLocaleString()} 个）` : ""}</span>` : ""}${c.perf ? `<span title="网格生成墙钟（各阶段 [STAGE-TIME] 之和，8 线程）：S0–S7 准备与分辨率、S8 切割、S9 质量、输出">耗时 <b class="mono">${c.perf.total_s.toFixed(1)} s</b>（S0–S7 ${(c.perf.stages_s["S0-S7"] || 0).toFixed(1)} · S8 ${(c.perf.stages_s.S8 || 0).toFixed(1)} · S9 ${(c.perf.stages_s.S9 || 0).toFixed(1)} · 输出 ${(c.perf.stages_s.out || 0).toFixed(1)}）</span><span title="网格生成进程的峰值常驻内存">峰值内存 <b class="mono">${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}</b>${c.perf.peak_mb && c.tets ? `（${Math.round(c.perf.peak_mb * 1e6 / c.tets).toLocaleString()} B/四面体）` : ""}</span>` : ""}<span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
+      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span>${c.checks.V4 && c.checks.V4.worst_aspect_ratio !== undefined ? `<span title="质量目标：最大 AR（Abaqus 定义：最长边/最短高，正四面体为 1）>5 报警、>10 失败；最小二面角 <10° 报警、<5° 失败">最大 AR <b class="mono">${(c.checks.V4.worst_abaqus_aspect_ratio ?? c.checks.V4.worst_aspect_ratio).toPrecision(3)}</b>${c.checks.V4.aspect_ratio_over_5 !== undefined ? `（AR>5：${c.checks.V4.aspect_ratio_over_5.toLocaleString()} 个，>10：${c.checks.V4.aspect_ratio_over_10.toLocaleString()} 个）` : ""} · 最小二面角 <b class="mono">${c.checks.V4.min_dihedral_deg.toFixed(2)}°</b>${c.checks.V4.dihedral_below_10_deg !== undefined ? `（<10°：${c.checks.V4.dihedral_below_10_deg.toLocaleString()} 个，<5°：${c.checks.V4.dihedral_below_5_deg.toLocaleString()} 个）` : ""}</span>` : ""}${c.perf ? `<span title="网格生成墙钟（各阶段 [STAGE-TIME] 之和，8 线程）：S0–S7 准备与分辨率、S8 切割、S9 质量、输出">耗时 <b class="mono">${c.perf.total_s.toFixed(1)} s</b>（S0–S7 ${(c.perf.stages_s["S0-S7"] || 0).toFixed(1)} · S8 ${(c.perf.stages_s.S8 || 0).toFixed(1)} · S9 ${(c.perf.stages_s.S9 || 0).toFixed(1)} · 输出 ${(c.perf.stages_s.out || 0).toFixed(1)}）</span><span title="网格生成进程的峰值常驻内存">峰值内存 <b class="mono">${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}</b>${c.perf.peak_mb && c.tets ? `（${Math.round(c.perf.peak_mb * 1e6 / c.tets).toLocaleString()} B/四面体）` : ""}</span>` : ""}<span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
       <div class="checks">${items}</div>
       <p class="note">材料边界按两侧区域中组分更多的一侧着色；红色线框为输入 STL。剖面显示中截面上每个被切四面体留下的多边形（按区域填色，黑线为单元边），同时在该平面处裁掉边界的一侧。</p>`;
   }
