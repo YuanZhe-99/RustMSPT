@@ -170,6 +170,31 @@ def stls_of(verify_yaml):
     return out
 
 
+def perf_of(vtu):
+    """Wall seconds per stage group and the peak resident set, from the case's mesh log beside the
+    contract file (`[STAGE-TIME]` lines, summed over the K1 loop's repeats; the last `[STAGE-RSS]`)."""
+    d = os.path.dirname(vtu)
+    case = os.path.basename(vtu).replace("_contract.vtu", "")
+    log_path = os.path.join(d, case + ".mesh.log")
+    if not os.path.exists(log_path):
+        log_path = os.path.join(d, "mesh.log")
+    if not os.path.exists(log_path):
+        return None
+    log = open(log_path, errors="ignore").read()
+    unit = {"s": 1.0, "ms": 1e-3, "µs": 1e-6, "us": 1e-6, "ns": 1e-9}
+    groups = {}
+    for m in re.finditer(r"\[STAGE-TIME\] (\S+) ([0-9.]+)(s|ms|µs|us|ns)\b", log):
+        name, sec = m.group(1), float(m.group(2)) * unit[m.group(3)]
+        g = "S8" if name == "S8" else "S9" if name == "S9" else "out" if (name.startswith("snapshot") or name == "S11") else "S0-S7"
+        groups[g] = groups.get(g, 0.0) + sec
+    rss = [int(x) for x in re.findall(r"\[STAGE-RSS\] \S+ (\d+)", log)]
+    if not groups:
+        return None
+    return {"total_s": round(sum(groups.values()), 2),
+            "stages_s": {k: round(v, 2) for k, v in groups.items()},
+            "peak_mb": round(max(rss) / 1e6) if rss else None}
+
+
 def build_case(case, vtu, report_path, verify_yaml, out_dir):
     points, a = read_vtu(vtu)
     types, offsets, conn = a["types"], a["offsets"], a["connectivity"]
@@ -235,6 +260,7 @@ def build_case(case, vtu, report_path, verify_yaml, out_dir):
         "sections": sections,
         "inputs": inputs,
         "checks": statuses(report),
+        "perf": perf_of(vtu),
     }
 
 

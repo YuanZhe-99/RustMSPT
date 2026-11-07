@@ -196,7 +196,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
       html.push(`<div class="group">${label}</div>`);
       for (const n of present) {
         const c = byName[n];
-        html.push(`<button class="case" id="case-${n}" data-case="${n}"><span class="name mono">${n}</span><span class="chips">${chipsFor(c)}</span><span class="sub">${DESC[n] || ""} · ${c.tets.toLocaleString()} 四面体</span></button>`);
+        html.push(`<button class="case" id="case-${n}" data-case="${n}"><span class="name mono">${n}</span><span class="chips">${chipsFor(c)}</span><span class="sub">${DESC[n] || ""} · ${c.tets.toLocaleString()} 四面体${c.perf ? ` · ${c.perf.total_s.toFixed(1)} s · ${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}` : ""}</span></button>`);
       }
     }
     el("list").innerHTML = html.join("");
@@ -204,7 +204,10 @@ details.progress summary { cursor: pointer; font-weight: 500; }
     const n = manifest.cases.length;
     const conformOk = manifest.cases.filter((c) => ["V1", "V2", "V3"].every((k) => !c.checks[k] || c.checks[k].status !== "FAIL")).length;
     const p3 = manifest.cases.filter((c) => c.checks.V13 && c.checks.V13.status === "PASS").length;
-    el("summary").textContent = `${n} 个用例的导出网格（S11）。[V1]–[V3] 共形通过 ${conformOk}/${n}；[V13] 界面完全贴合（P3）${p3}/${n}。更新于 ${manifest.updated || ""}。`;
+    const timed = manifest.cases.filter((c) => c.perf);
+    const wall = timed.reduce((s, c) => s + c.perf.total_s, 0);
+    const peak = timed.reduce((m, c) => Math.max(m, c.perf.peak_mb || 0), 0);
+    el("summary").textContent = `${n} 个用例的导出网格（S11）。[V1]–[V3] 共形通过 ${conformOk}/${n}；[V13] 界面完全贴合（P3）${p3}/${n}。性能：${timed.length} 例网格生成合计 ${wall.toFixed(0)} s，单例峰值内存最高 ${peak.toLocaleString()} MB。更新于 ${manifest.updated || ""}。`;
   }
 
   function regionLabel(c, key) {
@@ -395,7 +398,7 @@ details.progress summary { cursor: pointer; font-weight: 500; }
       return `<div class="check"><b>[${k}] ${NAMES[k] || ""}</b><span class="s ${ck.status}">${ck.status}</span><span class="m">${extra}</span></div>`;
     }).join("");
     el("card").innerHTML = `<h2>${c.case} · ${DESC[c.case] || ""}</h2>
-      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span><span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
+      <div class="facts"><span><b class="mono">${c.tets.toLocaleString()}</b> 四面体</span>${c.perf ? `<span title="网格生成墙钟（各阶段 [STAGE-TIME] 之和，8 线程）：S0–S7 准备与分辨率、S8 切割、S9 质量、输出">耗时 <b class="mono">${c.perf.total_s.toFixed(1)} s</b>（S0–S7 ${(c.perf.stages_s["S0-S7"] || 0).toFixed(1)} · S8 ${(c.perf.stages_s.S8 || 0).toFixed(1)} · S9 ${(c.perf.stages_s.S9 || 0).toFixed(1)} · 输出 ${(c.perf.stages_s.out || 0).toFixed(1)}）</span><span title="网格生成进程的峰值常驻内存">峰值内存 <b class="mono">${c.perf.peak_mb ? c.perf.peak_mb.toLocaleString() + " MB" : "—"}</b>${c.perf.peak_mb && c.tets ? `（${Math.round(c.perf.peak_mb * 1e6 / c.tets).toLocaleString()} B/四面体）` : ""}</span>` : ""}<span><b class="mono">${c.boundary_faces.toLocaleString()}</b> 材料边界面</span>${c.sheet_faces ? `<span><b class="mono">${c.sheet_faces.toLocaleString()}</b> 片面</span>` : ""}<span>输入：${c.inputs.map((i) => i.name).join("、") || "—"}</span></div>
       <div class="checks">${items}</div>
       <p class="note">材料边界按两侧区域中组分更多的一侧着色；红色线框为输入 STL。剖面显示中截面上每个被切四面体留下的多边形（按区域填色，黑线为单元边），同时在该平面处裁掉边界的一侧。</p>`;
   }
