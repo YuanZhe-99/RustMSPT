@@ -3121,9 +3121,9 @@ pub fn fan_facet_without_slivers(facet: &[u32], points: &[Vec3]) -> Vec<[u32; 3]
 }
 /// Work (vertices x front faces per candidate list) `fill_by_front` may spend before it gives up
 /// (plan M-2.3).
-const FRONT_BUDGET: usize = 250_000;
+const FRONT_BUDGET: usize = 1_000_000;
 /// Interior points the front is retried with before the piece is refused (plan M-2.3).
-const FRONT_STEINER_TRIES: usize = 200;
+const FRONT_STEINER_TRIES: usize = 400;
 /// A loop two pieces share is patched around an interior point only when every vertex lies within
 /// this fraction of the loop's size from the neighbouring cap's plane (plan M-2.3).
 const LOOP_PLANAR_FRAC: f64 = 0.05;
@@ -8134,6 +8134,7 @@ mod tests {
 
     const QUANTUM: f64 = 1.0e-12;
     const TOL: f64 = 1.0e-12;
+
 
     /// Plan M-2.3: the advancing front fills a non-convex closed piece - an L prism, which no
     /// single apex sees whole - on its own vertices, with positive tets whose volumes sum to the
