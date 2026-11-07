@@ -3109,6 +3109,310 @@ pub fn fan_facet_without_slivers(facet: &[u32], points: &[Vec3]) -> Vec<[u32; 3]
     }
     fan_from(best.1)
 }
+/// Work (vertices x front faces per candidate list) `fill_by_front` may spend before it gives up
+/// (plan M-2.3).
+const FRONT_BUDGET: usize = 250_000;
+/// Interior points the front is retried with before the piece is refused (plan M-2.3).
+const FRONT_STEINER_TRIES: usize = 200;
+/// Work all of one piece's retries with an interior point share (plan M-2.3).
+const FRONT_STEINER_STATES: usize = 2_500_000;
+
+// AI-FUNC-SUMMARY:
+// Purpose: Tetrahedralise one closed piece by an advancing front with backtracking, using only its
+//   own vertices and, optionally, one extra interior point.
+// Inputs: the piece's consistently wound triangles, the points, the flatness tolerance, an optional
+//   extra vertex id (already in `points`), a work budget (decremented, so several calls can share
+//   one), and a slot for the face the search got stuck on.
+// Returns: positively oriented tets whose volumes sum to the piece's, or None.
+// Side effects: Decrements `budget`; records in `stuck` the front face with no legal vertex found at
+//   the deepest point of the search.
+// Notes: Plan M-2.3. The pieces the facet-split fan refused as "not star-shaped" are small (11-19
+//   vertices) and almost all have a tetrahedralisation on their own vertices - checked against a
+//   reference constrained mesher on a6a bg12 L0: 7 of 8 need no point, the eighth one interior point
+//   - while the flip-based carve failed on every one. A front triangle takes a vertex that is on its
+//   inner side, leaves no vertex inside the new tet, and whose new faces cross no front triangle;
+//   the face with the fewest such vertices goes first, and a dead end backtracks. Every test is an
+//   exact sign; a tet flatter than `tol` against its longest edge is refused. The front's faces never
+//   leave the piece, so the cell's boundary is untouched (J1).
+fn fill_by_front(
+    piece: &[[u32; 3]],
+    points: &[Vec3],
+    tol: f64,
+    extra: Option<u32>,
+    budget: &mut usize,
+    stuck: &mut Option<[u32; 3]>,
+) -> Option<Vec<[u32; 4]>> {
+    let at = |i: u32| points[i as usize];
+    let unit = crate::meshgen::predicates::orient3d_filtered(
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .0;
+    // +1 when `d` is on the side of (b - a) x (c - a).
+    let o3 = |a: u32, b: u32, c: u32, d: u32| -> i8 {
+        crate::meshgen::predicates::orient3d_filtered(at(a), at(b), at(c), at(d)).0 * unit
+    };
+    let o2 = |a: u32, b: u32, c: u32, axis: crate::meshgen::predicates::ProjectionAxis| -> i8 {
+        let v = crate::meshgen::predicates::orient2d_axis(at(a), at(b), at(c), axis);
+        if v > 0.0 { 1 } else if v < 0.0 { -1 } else { 0 }
+    };
+    // Outward winding: the signed volume of a consistently wound closed soup is positive.
+    let signed: f64 = piece
+        .iter()
+        .map(|t| at(t[0]).dot(at(t[1]).cross(at(t[2]))))
+        .sum();
+    if signed == 0.0 {
+        return None;
+    }
+    let outward: Vec<[u32; 3]> = piece
+        .iter()
+        .map(|t| if signed > 0.0 { *t } else { [t[0], t[2], t[1]] })
+        .collect();
+    let mut verts: Vec<u32> = outward.iter().flatten().copied().collect();
+    verts.sort_unstable();
+    verts.dedup();
+    if let Some(e) = extra {
+        verts.push(e);
+    }
+    // Does segment (p, q) cross triangle t? Shared vertices are not crossings; a segment lying in
+    // the triangle's plane crosses when it enters the triangle's interior.
+    let coplanar_hit = |p: u32, q: u32, t: [u32; 3]| -> bool {
+        let axis = crate::meshgen::predicates::best_projection_axis(at(t[0]), at(t[1]), at(t[2]));
+        let inside = |x: u32| -> bool {
+            if t.contains(&x) {
+                return false;
+            }
+            let s = [o2(t[0], t[1], x, axis), o2(t[1], t[2], x, axis), o2(t[2], t[0], x, axis)];
+            s.iter().all(|v| *v != 0) && s.iter().all(|v| *v == s[0])
+        };
+        if inside(p) || inside(q) {
+            return true;
+        }
+        for k in 0..3 {
+            let (u, v) = (t[k], t[(k + 1) % 3]);
+            if [u, v].contains(&p) || [u, v].contains(&q) {
+                continue;
+            }
+            if o2(p, q, u, axis) * o2(p, q, v, axis) < 0 && o2(u, v, p, axis) * o2(u, v, q, axis) < 0 {
+                return true;
+            }
+        }
+        // Both ends on the triangle's rim, through its interior (a chord).
+        let on_rim = |x: u32| t.contains(&x);
+        if on_rim(p) && on_rim(q) {
+            return false;
+        }
+        false
+    };
+    let seg_hits = |p: u32, q: u32, t: [u32; 3]| -> bool {
+        if t.contains(&p) && t.contains(&q) {
+            return false;
+        }
+        let (sp, sq) = (o3(t[0], t[1], t[2], p), o3(t[0], t[1], t[2], q));
+        if sp == 0 && sq == 0 {
+            return coplanar_hit(p, q, t);
+        }
+        if t.contains(&p) || t.contains(&q) {
+            return false;
+        }
+        if sp == sq || sp == 0 || sq == 0 {
+            // An endpoint on the plane: a crossing only if it lies inside the triangle.
+            if sp == 0 || sq == 0 {
+                let x = if sp == 0 { p } else { q };
+                let axis = crate::meshgen::predicates::best_projection_axis(at(t[0]), at(t[1]), at(t[2]));
+                let s = [o2(t[0], t[1], x, axis), o2(t[1], t[2], x, axis), o2(t[2], t[0], x, axis)];
+                return s.iter().all(|v| *v != 0) && s.iter().all(|v| *v == s[0]);
+            }
+            return false;
+        }
+        let d = [o3(p, q, t[0], t[1]), o3(p, q, t[1], t[2]), o3(p, q, t[2], t[0])];
+        let nz: Vec<i8> = d.iter().copied().filter(|v| *v != 0).collect();
+        nz.iter().all(|v| *v == nz[0])
+    };
+    // Boxes first: two triangles whose boxes are strictly apart cannot meet, and min/max are exact.
+    let tri_box = |t: [u32; 3]| -> ([f64; 3], [f64; 3]) {
+        let p = t.map(at);
+        let lo = [p[0].x.min(p[1].x).min(p[2].x), p[0].y.min(p[1].y).min(p[2].y), p[0].z.min(p[1].z).min(p[2].z)];
+        let hi = [p[0].x.max(p[1].x).max(p[2].x), p[0].y.max(p[1].y).max(p[2].y), p[0].z.max(p[1].z).max(p[2].z)];
+        (lo, hi)
+    };
+    let tri_hits = |a: [u32; 3], b: [u32; 3]| -> bool {
+        let ((alo, ahi), (blo, bhi)) = (tri_box(a), tri_box(b));
+        if (0..3).any(|k| ahi[k] < blo[k] || bhi[k] < alo[k]) {
+            return false;
+        }
+        (0..3).any(|k| seg_hits(a[k], a[(k + 1) % 3], b)) || (0..3).any(|k| seg_hits(b[k], b[(k + 1) % 3], a))
+    };
+    let flat = |t: [u32; 4]| -> bool {
+        let p = t.map(at);
+        let v = p[1].sub(p[0]).cross(p[2].sub(p[0])).dot(p[3].sub(p[0])).abs();
+        let mut l = 0.0f64;
+        for i in 0..4 {
+            for j in i + 1..4 {
+                let d = p[j].sub(p[i]);
+                l = l.max(d.dot(d).sqrt());
+            }
+        }
+        v <= l * l * tol
+    };
+    let key = |f: [u32; 3]| sorted_tri(f);
+    let mut front: BTreeMap<[u32; 3], [u32; 3]> = outward.iter().map(|t| (key(*t), *t)).collect();
+    if front.len() != outward.len() {
+        return None;
+    }
+    let candidates = |front: &BTreeMap<[u32; 3], [u32; 3]>, f: [u32; 3]| -> Vec<u32> {
+        let [a, b, c] = f;
+        let mut out = Vec::new();
+        'v: for v in verts.iter().copied() {
+            if f.contains(&v) || o3(a, b, c, v) >= 0 {
+                continue;
+            }
+            let tet = [a, c, b, v];
+            if flat(tet) {
+                continue;
+            }
+            let corners = tet.map(at);
+            let lo = [0, 1, 2].map(|k| corners.iter().map(|p| [p.x, p.y, p.z][k]).fold(f64::INFINITY, f64::min));
+            let hi = [0, 1, 2].map(|k| corners.iter().map(|p| [p.x, p.y, p.z][k]).fold(f64::NEG_INFINITY, f64::max));
+            for w in verts.iter().copied() {
+                if tet.contains(&w) {
+                    continue;
+                }
+                let q = at(w);
+                let q = [q.x, q.y, q.z];
+                if (0..3).any(|k| q[k] < lo[k] || q[k] > hi[k]) {
+                    continue;
+                }
+                let s = [o3(a, c, b, w), o3(a, v, c, w), o3(c, v, b, w), o3(b, v, a, w)];
+                if s.iter().all(|x| *x >= 0) {
+                    continue 'v;
+                }
+            }
+            for nf in [[a, b, v], [b, c, v], [c, a, v]] {
+                if front.contains_key(&key(nf)) {
+                    continue;
+                }
+                for (k, g) in front.iter() {
+                    if *k == key(f) {
+                        continue;
+                    }
+                    if tri_hits(nf, *g) {
+                        continue 'v;
+                    }
+                }
+            }
+            out.push(v);
+        }
+        out
+    };
+    let mut tets: Vec<[u32; 4]> = Vec::new();
+    let mut deepest = 0usize;
+    // Explicit stack of (face, its candidates, next candidate index, faces removed, faces added).
+    struct Frame {
+        face: [u32; 3],
+        options: Vec<u32>,
+        next: usize,
+        removed: Vec<([u32; 3], [u32; 3])>,
+        added: Vec<[u32; 3]>,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    // Work, not states, is what the budget counts: one candidate list costs about (vertices x
+    // front faces) exact tests, and a large piece would otherwise spend millions per state.
+    let work = std::cell::Cell::new(0usize);
+    let pick = |front: &BTreeMap<[u32; 3], [u32; 3]>| -> Option<([u32; 3], Vec<u32>)> {
+        let mut best: Option<([u32; 3], Vec<u32>)> = None;
+        for f in front.values() {
+            work.set(work.get() + verts.len() * front.len());
+            let options = candidates(front, *f);
+            let done = options.len() <= 1;
+            if best.as_ref().is_none_or(|(_, o)| options.len() < o.len()) {
+                best = Some((*f, options));
+            }
+            if done {
+                break;
+            }
+        }
+        best
+    };
+    let mut pending = pick(&front);
+    loop {
+        if front.is_empty() {
+            break;
+        }
+        let spent = work.replace(0).max(1);
+        if *budget < spent {
+            *budget = 0;
+            return None;
+        }
+        *budget -= spent;
+        if let Some((face, options)) = pending.take() {
+            // The face nothing can be built on, at the deepest the search has reached: where a
+            // point would help, if one can.
+            if options.is_empty() && stack.len() >= deepest {
+                deepest = stack.len();
+                *stuck = Some(face);
+            }
+            stack.push(Frame { face, options, next: 0, removed: Vec::new(), added: Vec::new() });
+        }
+        let Some(frame) = stack.last_mut() else { return None };
+        // Undo this frame's last choice, if any.
+        if !frame.removed.is_empty() || !frame.added.is_empty() {
+            for k in frame.added.drain(..) {
+                front.remove(&k);
+            }
+            for (k, g) in frame.removed.drain(..) {
+                front.insert(k, g);
+            }
+            tets.pop();
+        }
+        if frame.next >= frame.options.len() {
+            stack.pop();
+            continue;
+        }
+        let v = frame.options[frame.next];
+        frame.next += 1;
+        let [a, b, c] = frame.face;
+        let fk = key(frame.face);
+        if let Some(g) = front.remove(&fk) {
+            frame.removed.push((fk, g));
+        }
+        for nf in [[a, b, v], [b, c, v], [c, a, v]] {
+            let k = key(nf);
+            if let Some(g) = front.remove(&k) {
+                frame.removed.push((k, g));
+            } else {
+                front.insert(k, nf);
+                frame.added.push(k);
+            }
+        }
+        tets.push([a, c, b, v]);
+        if front.is_empty() {
+            break;
+        }
+        pending = pick(&front);
+    }
+    // Positive orientation and the piece's own volume, checked rather than assumed.
+    let mut total = 0.0f64;
+    let mut out = Vec::with_capacity(tets.len());
+    for mut t in tets {
+        match o3(t[0], t[1], t[2], t[3]) {
+            0 => return None,
+            s if s < 0 => t.swap(0, 1),
+            _ => {}
+        }
+        let p = t.map(at);
+        total += p[1].sub(p[0]).cross(p[2].sub(p[0])).dot(p[3].sub(p[0])) / 6.0;
+        out.push(t);
+    }
+    let want = signed.abs() / 6.0;
+    if (total - want).abs() > 1.0e-9 * want.max(f64::MIN_POSITIVE) {
+        return None;
+    }
+    Some(out)
+}
+
 
 // AI-FUNC-SUMMARY:
 // Purpose: Tetrahedralise a closed piece that is not convex and not star-shaped, from its own nodes: the hull is
@@ -4116,7 +4420,7 @@ pub fn facet_split_fan(
             }
         })
         .collect();
-    for (region, piece) in pieces.iter().enumerate() {
+    'pieces: for (region, piece) in pieces.iter().enumerate() {
         // Closed and consistently wound, or the cap did not cover the cross-section and the piece
         // is not a body. Both questions are the one walk.
         let Some(piece) = orient_soup(piece).or_else(|| orient_soup_pinched(piece, points)) else {
@@ -4461,6 +4765,20 @@ pub fn facet_split_fan(
                         summed += soup_volume(piece, points);
                         continue;
                     }
+                    // **An advancing front on the piece's own vertices** (plan M-2.3): what the
+                    // carve below could not do on any of a6a bg12 L0's eight refused pieces, and
+                    // seven of them need no new point at all.
+                    let mut stuck: Option<[u32; 3]> = None;
+                    let mut left = FRONT_BUDGET;
+                    if let Some(filled) = fill_by_front(piece, points, tol, None, &mut left, &mut stuck) {
+                        note_split("a non-star piece was filled by an advancing front");
+                        for tet in filled {
+                            tets.push(tet);
+                            regions.push(region as u32);
+                        }
+                        summed += soup_volume(piece, points);
+                        continue;
+                    }
                     // No apex sees the whole piece: tetrahedralise its hull with the piece as a
                     // constraint and carve off the outside (`fill_non_convex`). When that stalls on
                     // piece edges that are all inside the cell, ask the caller to split them.
@@ -4579,6 +4897,103 @@ pub fn facet_split_fan(
                             piece,
                             ids.iter().map(|i| (*i, points[*i as usize])).collect::<Vec<_>>()
                         );
+                    }
+                    // **Then the same front with one interior point** (plan M-2.3): the eighth
+                    // piece needs one, as the reference mesher's does. Candidates are the midpoints
+                    // and triple centroids of its vertices and each face's centroid pushed inward,
+                    // nearest the piece's centre first; one strictly inside the piece is tried.
+                    {
+                        let mut ids: Vec<u32> = piece.iter().flatten().copied().collect();
+                        ids.sort_unstable();
+                        ids.dedup();
+                        let centre = ids
+                            .iter()
+                            .fold(Vec3::new(0.0, 0.0, 0.0), |s, i| s.add(points[*i as usize]))
+                            .scale(1.0 / ids.len() as f64);
+                        let mut steiner: Vec<Vec3> = Vec::new();
+                        for (x, a) in ids.iter().enumerate() {
+                            for (y, b) in ids.iter().enumerate().skip(x + 1) {
+                                steiner.push(points[*a as usize].add(points[*b as usize]).scale(0.5));
+                                for c in ids.iter().skip(y + 1) {
+                                    steiner.push(
+                                        points[*a as usize]
+                                            .add(points[*b as usize])
+                                            .add(points[*c as usize])
+                                            .scale(1.0 / 3.0),
+                                    );
+                                }
+                            }
+                        }
+                        for t in piece {
+                            let [a, b, c] = t.map(|i| points[i as usize]);
+                            let n = b.sub(a).cross(c.sub(a));
+                            let l = n.dot(n).sqrt();
+                            let long = [b.sub(a), c.sub(b), a.sub(c)]
+                                .iter()
+                                .map(|d| d.dot(*d).sqrt())
+                                .fold(0.0f64, f64::max);
+                            if l > 0.0 {
+                                for step in [0.1, 0.25, 0.5] {
+                                    let mid = a.add(b).add(c).scale(1.0 / 3.0);
+                                    steiner.push(mid.add(n.scale(step * long / l)));
+                                    steiner.push(mid.sub(n.scale(step * long / l)));
+                                }
+                            }
+                        }
+                        // Nearest the face the plain search got stuck on, when it named one, and
+                        // that face's own centroid pushed inward first.
+                        let target = match stuck {
+                            Some(face) => {
+                                let [a, b, c] = face.map(|i| points[i as usize]);
+                                let mid = a.add(b).add(c).scale(1.0 / 3.0);
+                                let n = b.sub(a).cross(c.sub(a));
+                                let l = n.dot(n).sqrt();
+                                let long = [b.sub(a), c.sub(b), a.sub(c)]
+                                    .iter()
+                                    .map(|d| d.dot(*d).sqrt())
+                                    .fold(0.0f64, f64::max);
+                                if l > 0.0 {
+                                    for step in [0.5, 0.25, 0.1] {
+                                        steiner.insert(0, mid.add(n.scale(step * long / l)));
+                                        steiner.insert(0, mid.sub(n.scale(step * long / l)));
+                                    }
+                                }
+                                mid
+                            }
+                            None => centre,
+                        };
+                        let first = if stuck.is_some() { 6 } else { 0 };
+                        steiner[first..].sort_by(|p, q| {
+                            p.sub(target).dot(p.sub(target)).total_cmp(&q.sub(target).dot(q.sub(target)))
+                        });
+                        let inside: Vec<Vec3> = steiner
+                            .into_iter()
+                            .filter(|x| winding(*x) > 0.5)
+                            .take(FRONT_STEINER_TRIES)
+                            .collect();
+                        let mut pool = FRONT_STEINER_STATES;
+                        for x in inside {
+                            if pool == 0 {
+                                break;
+                            }
+                            let id = points.len() as u32;
+                            points.push(x);
+                            let mut left = FRONT_BUDGET.min(pool);
+                            let before = left;
+                            let mut ignored: Option<[u32; 3]> = None;
+                            let filled = fill_by_front(piece, points, tol, Some(id), &mut left, &mut ignored);
+                            pool -= before - left;
+                            if let Some(filled) = filled {
+                                note_split("a non-star piece was filled by an advancing front with one interior point");
+                                for tet in filled {
+                                    tets.push(tet);
+                                    regions.push(region as u32);
+                                }
+                                summed += soup_volume(piece, points);
+                                continue 'pieces;
+                            }
+                            points.pop();
+                        }
                     }
                     note_split("a piece is not star-shaped from its centre - its fan would fold");
                     return None;
@@ -7525,6 +7940,61 @@ mod tests {
 
     const QUANTUM: f64 = 1.0e-12;
     const TOL: f64 = 1.0e-12;
+
+    /// Plan M-2.3: the advancing front fills a non-convex closed piece - an L prism, which no
+    /// single apex sees whole - on its own vertices, with positive tets whose volumes sum to the
+    /// piece's; it refuses, rather than fills wrongly, a twisted prism that needs an interior point
+    /// and a soup that is not closed.
+    #[test]
+    fn an_advancing_front_fills_a_non_convex_piece_exactly() {
+        // An L prism: footprint (0,0),(2,0),(2,1),(1,1),(1,2),(0,2), extruded to z = 1.
+        let foot = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
+        let mut points: Vec<Vec3> = Vec::new();
+        for z in [0.0, 1.0] {
+            for (x, y) in foot {
+                points.push(Vec3::new(x, y, z));
+            }
+        }
+        // Bottom and top, each the L in four triangles around its reflex corner 3.
+        let mut soup: Vec<[u32; 3]> = Vec::new();
+        for [a, b, c] in [[0u32, 3, 1], [1, 3, 2], [0, 5, 3], [3, 5, 4]] {
+            soup.push([a, b, c]);
+            soup.push([c + 6, b + 6, a + 6]);
+        }
+        // Side quads with diagonals running the same way round are a twisted (Schonhardt-type)
+        // prism, which needs an interior point; alternating them makes it tetrahedralisable on its
+        // own vertices (both checked against a reference constrained mesher).
+        let mut twisted = soup.clone();
+        for k in 0..6u32 {
+            let (a, b) = (k, (k + 1) % 6);
+            twisted.push([a, b, b + 6]);
+            twisted.push([a, b + 6, a + 6]);
+            if k % 2 == 1 {
+                soup.push([a, b, a + 6]);
+                soup.push([b, b + 6, a + 6]);
+            } else {
+                soup.push([a, b, b + 6]);
+                soup.push([a, b + 6, a + 6]);
+            }
+        }
+        assert!(
+            fill_by_front(&twisted, &points, TOL, None, &mut FRONT_BUDGET.clone(), &mut None).is_none(),
+            "a twisted prism has no tetrahedralisation on its own vertices"
+        );
+        let tets = fill_by_front(&soup, &points, TOL, None, &mut FRONT_BUDGET.clone(), &mut None).expect("the L fills");
+        let volume: f64 = tets
+            .iter()
+            .map(|t| {
+                let p = t.map(|i| points[i as usize]);
+                let v = p[1].sub(p[0]).cross(p[2].sub(p[0])).dot(p[3].sub(p[0])) / 6.0;
+                assert!(v > 0.0, "tet {t:?} is not positive");
+                v
+            })
+            .sum();
+        assert!((volume - 3.0).abs() < 1.0e-12, "volume {volume}");
+        let open: Vec<[u32; 3]> = soup[..soup.len() - 1].to_vec();
+        assert!(fill_by_front(&open, &points, TOL, None, &mut FRONT_BUDGET.clone(), &mut None).is_none());
+    }
 
     /// Plan LS-7: the walking, neighbour-flooding Bowyer-Watson returns exactly the list-scanning
     /// one's tets - on random clouds, and on the degenerate sets a lattice cell is made of: grid
