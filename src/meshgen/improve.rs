@@ -2109,6 +2109,16 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                     let after = mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default();
                     let new: Vec<_> = after.iter().filter(|(k, n)| before.get(*k) != Some(*n)).collect();
                     println!("[S9-PROBE] collapse {x} -> {y}: {} {:?} surfaces {:?} / {:?}", if ok { "allowed" } else { "refused" }, new, mesh.surfaces[x as usize], mesh.surfaces[y as usize]);
+                    for f in &mesh.node_faces[x as usize] {
+                        let f = *f as usize;
+                        if !mesh.face_alive[f] {
+                            continue;
+                        }
+                        let [a, b, c] = mesh.faces[f].map(|n| mesh.points[n as usize]);
+                        let n = b.sub(a).cross(c.sub(a));
+                        let l = n.dot(n).sqrt();
+                        println!("[S9-PROBE]   face {:?} surface {} normal ({:.4}, {:.4}, {:.4}) |n| {:.3e} longest {:.3e} smooth {}", mesh.faces[f], mesh.face_surface[f], n.x / l, n.y / l, n.z / l, l, longest_edge([a, b, c]), mesh.smooth_at(x, mesh.face_surface[f]));
+                    }
                 }
             }
         }
