@@ -1356,6 +1356,202 @@ impl Mesh {
         true
     }
 
+    // AI-FUNC-SUMMARY:
+    // Purpose: flip a tagged edge (a, b) whose two tagged triangles (a, b, c), (a, b, d) lie in one
+    //   plane: the surface becomes (c, d, a), (c, d, b) - the same quad, so no geometry moves - and
+    //   on each side the tets around (a, b) are re-triangulated by the best vertex fan of that
+    //   side's ring polygon (c .. d, closed by the new edge), a tet with a and one with b per
+    //   triangle. Removes the needle interface triangles inside escalated cells (a3: ~70 of its
+    //   92 needles are interior to one cell, so J1 does not bind them).
+    // Inputs: the edge.
+    // Returns: true when applied.
+    // Side effects: replaces both sides' ring tets, moves the two tagged face records (normal sense
+    //   kept), marks touched nodes dirty.
+    // Notes: refused on a curve or box edge, when the edge does not carry exactly two records of
+    //   one surface, when the quad is not coplanar within `tol` (approximate mode: unless the
+    //   surface is smooth at all four corners and both new triangles are within the tolerance of
+    //   the input, and then only the two sides' total volume is kept) or not strictly convex, when (c, d)
+    //   is already an edge, or when a side's tets disagree on their label. Each side's volume is
+    //   kept (1e-10 relative), and the worst AR over the ring must strictly fall.
+    fn try_surface_flip(&mut self, a: u32, b: u32) -> bool {
+        let key = if a < b { [a, b] } else { [b, a] };
+        if self.curve_edges.contains_key(&key) {
+            self.refused(1401);
+            return false;
+        }
+        let records: Vec<usize> = self.node_faces[a as usize]
+            .iter()
+            .map(|f| *f as usize)
+            .filter(|f| self.face_alive[*f] && self.faces[*f].contains(&b))
+            .collect();
+        if records.len() != 2 || self.face_surface[records[0]] != self.face_surface[records[1]] || self.face_surface[records[0]] >= BOX_BASE {
+            self.refused(1402);
+            return false;
+        }
+        let third = |f: usize| self.faces[f].iter().copied().find(|x| *x != a && *x != b);
+        let (Some(c), Some(d)) = (third(records[0]), third(records[1])) else { return false };
+        if c == d || !self.tets_with(&[c, d]).is_empty() {
+            self.refused(1403);
+            return false;
+        }
+        let [pa, pb, pc, pd] = [a, b, c, d].map(|n| self.points[n as usize]);
+        let n = pb.sub(pa).cross(pc.sub(pa));
+        let nl = n.dot(n).sqrt();
+        if nl <= 0.0 {
+            self.refused(1404);
+            return false;
+        }
+        // Approximate mode: on a smooth surface the quad may bend, as long as both new triangles
+        // stay within the tolerance of the input; the volume between the two triangulations then
+        // moves from one side to the other, so only the total is conserved.
+        let surface = self.face_surface[records[0]];
+        let bent = (pd.sub(pa).dot(n) / nl).abs() > self.tol;
+        if bent
+            && !([a, b, c, d].iter().all(|x| self.smooth_at(*x, surface))
+                && self.face_within(surface, [pc, pd, pa])
+                && self.face_within(surface, [pc, pd, pb]))
+        {
+            self.refused(1404);
+            return false;
+        }
+        // Strictly convex quad: ab separates c from d, and cd separates a from b, in the plane.
+        let side = |o: Vec3, e: Vec3, q: Vec3| e.sub(o).cross(q.sub(o)).dot(n);
+        if side(pa, pb, pc) * side(pa, pb, pd) >= 0.0 || side(pc, pd, pa) * side(pc, pd, pb) >= 0.0 {
+            self.refused(1405);
+            return false;
+        }
+        // The ring around (a, b) as a cycle of nodes, each consecutive pair one tet.
+        let ring = self.tets_with(&[a, b]);
+        let others = |t: u32| -> Vec<u32> { self.tets[t as usize].iter().copied().filter(|x| *x != a && *x != b).collect() };
+        let mut cycle: Vec<u32> = vec![c];
+        let mut cycle_tets: Vec<u32> = Vec::new();
+        let mut cur = c;
+        loop {
+            let Some(t) = ring.iter().copied().find(|t| !cycle_tets.contains(t) && self.tets[*t as usize].contains(&cur)) else {
+                self.refused(1406);
+                return false;
+            };
+            cycle_tets.push(t);
+            let Some(x) = others(t).into_iter().find(|x| *x != cur) else { return false };
+            if x == c {
+                break;
+            }
+            cycle.push(x);
+            cur = x;
+            if cycle.len() > ring.len() {
+                self.refused(1406);
+                return false;
+            }
+        }
+        if cycle_tets.len() != ring.len() {
+            self.refused(1406);
+            return false;
+        }
+        let Some(id) = cycle.iter().position(|x| *x == d) else {
+            self.refused(1406);
+            return false;
+        };
+        let m = cycle.len();
+        // Side one: cycle[0..=id] with tets 0..id; side two: cycle[id..] + c with tets id..m.
+        let sides: [(Vec<u32>, Vec<u32>); 2] = [
+            (cycle[..=id].to_vec(), cycle_tets[..id].to_vec()),
+            ({
+                let mut v = cycle[id..].to_vec();
+                v.push(c);
+                v
+            }, cycle_tets[id..].to_vec()),
+        ];
+        let volume = |t: [u32; 4]| {
+            let p = self.tet_points(t);
+            orient3d(p[0], p[1], p[2], p[3]).abs()
+        };
+        let before_worst = ring.iter().map(|t| aspect_ratio(self.tet_points(self.tets[*t as usize]))).fold(0.0f64, f64::max);
+        let mut plans: Vec<(Vec<u32>, Vec<[u32; 4]>)> = Vec::new();
+        let mut worst_after = 0.0f64;
+        let (mut total_before, mut total_after) = (0.0f64, 0.0f64);
+        for (polygon, tets) in &sides {
+            if polygon.len() < 3 || tets.is_empty() || tets.iter().any(|t| self.material[*t as usize] != self.material[tets[0] as usize]) {
+                self.refused(1407);
+                return false;
+            }
+            let before: f64 = tets.iter().map(|t| volume(self.tets[*t as usize])).sum();
+            let k = polygon.len();
+            let mut best: Option<(f64, Vec<[u32; 4]>, f64)> = None;
+            for apex in 0..k {
+                let mut made: Vec<[u32; 4]> = Vec::new();
+                let mut after = 0.0;
+                let mut worst = 0.0f64;
+                let mut valid = true;
+                'fan: for j in 1..(k - 1) {
+                    let tri = [polygon[apex], polygon[(apex + j) % k], polygon[(apex + j + 1) % k]];
+                    for e in [a, b] {
+                        let cand = [e, tri[0], tri[1], tri[2]];
+                        if cand.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+                            valid = false;
+                            break 'fan;
+                        }
+                        match self.oriented(cand) {
+                            Some((o, v)) => {
+                                after += v;
+                                worst = worst.max(aspect_ratio(self.tet_points(o)));
+                                made.push(o);
+                            }
+                            None => {
+                                valid = false;
+                                break 'fan;
+                            }
+                        }
+                    }
+                }
+                if !valid || (!bent && (after - before).abs() > 1.0e-10 * before) {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|(w, _, _)| worst < *w) {
+                    best = Some((worst, made, after));
+                }
+            }
+            let Some((worst, made, after)) = best else {
+                self.refused(1408);
+                return false;
+            };
+            worst_after = worst_after.max(worst);
+            total_before += before;
+            total_after += after;
+            plans.push((tets.clone(), made));
+        }
+        if (total_after - total_before).abs() > 1.0e-10 * total_before {
+            self.refused(1410);
+            return false;
+        }
+        if worst_after >= before_worst {
+            self.refused(1409);
+            return false;
+        }
+        for (old, made) in plans {
+            self.apply_replace(&old, made);
+        }
+        for (f, g) in [(records[0], [c, d, a]), (records[1], [c, d, b])] {
+            let old = self.faces[f];
+            let normal = |h: [u32; 3]| {
+                let [u, v, w] = h.map(|x| self.points[x as usize]);
+                v.sub(u).cross(w.sub(u))
+            };
+            let sense = normal(old);
+            let g = if normal(g).dot(sense) >= 0.0 { g } else { [g[0], g[2], g[1]] };
+            self.face_index.remove(&sorted3(old));
+            for x in old {
+                self.node_faces[x as usize].retain(|y| *y != f as u32);
+            }
+            self.faces[f] = g;
+            self.face_index.insert(sorted3(g), f);
+            for x in g {
+                self.node_faces[x as usize].push(f as u32);
+                self.mark(x);
+            }
+        }
+        true
+    }
+
     // 2-3: an untagged interior face shared by two tets of one material becomes three tets
     // around the segment joining the two apexes.
     fn try_flip23(&mut self, f: [u32; 3]) -> bool {
@@ -2141,11 +2337,20 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
     }
     // Last of all, edge removal on what is still bad (a7a_r: a flat tet with one tagged face; 2
     // degree slivers whose shortest edge cannot collapse). Serial and in `bad_list` order.
-    {
-        let mut removed = 0usize;
+    let mut removed = 0usize;
+    let mut final_collapses = 0usize;
+    // Up to three rounds, since a flip often pays off only through the collapse it enables.
+    for _round in 0..3 {
+        let removed_before = removed + final_collapses;
         for (_, t) in mesh.bad_list(opts) {
             if !mesh.alive[t as usize] {
                 continue;
+            }
+            if let Some(plan) = mesh.plan_collapse_tet(t, opts) {
+                if mesh.apply_collapse(plan) {
+                    final_collapses += 1;
+                    continue;
+                }
             }
             let tet = mesh.tets[t as usize];
             'edges: for i in 0..4 {
@@ -2157,13 +2362,42 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 }
             }
         }
-        if removed > 0 {
-            stats.flips += removed;
-            (stats.bad_after, stats.worst_ar_after) = count_bad(&mut mesh);
+        // Then coplanar surface flips under what is still bad: a needle interface triangle inside
+        // one cell (a3) is the base of most of what edge removal cannot fix.
+        for (_, t) in mesh.bad_list(opts) {
+            if !mesh.alive[t as usize] {
+                continue;
+            }
+            let tet = mesh.tets[t as usize];
+            let mut edges: Vec<(u32, u32)> = Vec::new();
+            for slots in TET_FACES {
+                let face = [tet[slots[0]], tet[slots[1]], tet[slots[2]]];
+                if mesh.face_index.contains_key(&sorted3(face)) {
+                    for (x, y) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+                        if !edges.contains(&(x, y)) && !edges.contains(&(y, x)) {
+                            edges.push((x, y));
+                        }
+                    }
+                }
+            }
+            for (x, y) in edges {
+                if mesh.try_surface_flip(x, y) {
+                    removed += 1;
+                    break;
+                }
+            }
         }
-        if std::env::var_os("RUSTMSPT_S9_DIAG").is_some() {
-            println!("[S9-DIAG] edge removal: {removed} applied; refusals now {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
+        if removed + final_collapses == removed_before {
+            break;
         }
+    }
+    if removed + final_collapses > 0 {
+        stats.flips += removed;
+        stats.collapses += final_collapses;
+        (stats.bad_after, stats.worst_ar_after) = count_bad(&mut mesh);
+    }
+    if std::env::var_os("RUSTMSPT_S9_DIAG").is_some() {
+        println!("[S9-DIAG] final rounds: {removed} edge removal(s)/surface flip(s), {final_collapses} collapse(s); refusals now {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
     }
     stats.tets_after = mesh.alive.iter().filter(|a| **a).count();
     lap("count");
