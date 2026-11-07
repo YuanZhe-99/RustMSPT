@@ -62,6 +62,12 @@ pub struct ImproveStats {
     pub worst_ar_after: f64,
 }
 
+// AI-FUNC-SUMMARY: Longest edge of a triangle; returns f64; side effects: none.
+fn longest_edge(t: [Vec3; 3]) -> f64 {
+    let [a, b, c] = t;
+    [b.sub(a), c.sub(b), a.sub(c)].iter().map(|e| e.dot(*e).sqrt()).fold(0.0f64, f64::max)
+}
+
 // AI-FUNC-SUMMARY: Aspect ratio of a tet, longest edge over shortest altitude scaled so a regular tet is 1 (the Abaqus convention the owner's gate uses); returns f64, infinity when degenerate; side effects: none.
 pub fn aspect_ratio(p: [Vec3; 4]) -> f64 {
     let v6 = p[1].sub(p[0]).dot(p[2].sub(p[0]).cross(p[3].sub(p[0]))).abs();
@@ -438,8 +444,12 @@ impl Mesh {
             let [a, b, c] = self.faces[f].map(|n| self.points[n as usize]);
             let n = b.sub(a).cross(c.sub(a));
             let l = n.dot(n).sqrt();
-            if l <= 0.0 {
-                return None;
+            // A face whose corners lie within the weld of one line (a11's sheet: 9e-9 over 0.044)
+            // has no plane worth the name - its normal is noise and reads as a third plane, which
+            // pins u and keeps the flat tets on it. It constrains nothing; a collapse along it
+            // removes it, and the collapse's own checks still hold every other face.
+            if l <= self.weld * longest_edge([a, b, c]) {
+                continue;
             }
             let n = n.scale(1.0 / l);
             // u is a vertex of the face, so every plane passes through it; a plane is new when
@@ -481,7 +491,8 @@ impl Mesh {
                 let [a, b, c] = self.faces[f].map(|n| self.points[n as usize]);
                 let n = b.sub(a).cross(c.sub(a));
                 let l = n.dot(n).sqrt();
-                (l > 0.0).then(|| n.scale(1.0 / l))
+                // As in `surface_planes`: a face within the weld of a line has no normal.
+                (l > self.weld * longest_edge([a, b, c])).then(|| n.scale(1.0 / l))
             })
             .collect();
         !normals.is_empty()
@@ -976,6 +987,9 @@ impl Mesh {
                 self.face_index.get(&sorted3(face)).map(|f| (*f, face))
             })
             .collect();
+        if tagged.len() == 4 {
+            return self.try_unfold_sheet(t, &tagged);
+        }
         if tagged.len() != 2 || self.face_surface[tagged[0].0] != self.face_surface[tagged[1].0] {
             { self.refused(902); return false; }
         }
@@ -1076,6 +1090,269 @@ impl Mesh {
                 self.node_faces[x as usize].push(f as u32);
             }
         }
+        true
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: remove a flat tet lying IN a tagged surface whose two tagged sides both carry the
+    //   quad (a, b, c, d) - one on each diagonal (a sheet, a11: AR 1e7). The tets around one
+    //   diagonal (a, c) other than the flat one form a fan from b to d; that ring polygon
+    //   (b, q1 .. qm, d) is re-triangulated by its best vertex fan and each triangle gives two tets
+    //   with a and c (edge removal). The flat tet goes, the two records on (a, c)'s faces are
+    //   retired, and the sheet is carried once, by the records already on (b, d)'s.
+    // Inputs: the flat tet `t` (already flat within the caller's bound) and its four tagged faces.
+    // Returns: true when applied.
+    // Side effects: replaces the ring's tets, kills two face records, marks touched nodes dirty.
+    // Notes: no node moves. Which edge is the quad's diagonal is not decided by geometry: every
+    //   edge is tried, and only a true diagonal keeps the ring's volume (1e-9 relative). The ring's
+    //   other faces on (a, c) must be untagged, and every replaced tet must carry one label (the
+    //   flat tet holds no volume, so its own label is not material).
+    fn try_unfold_sheet(&mut self, t: u32, tagged: &[(usize, [u32; 3])]) -> bool {
+        let surface = self.face_surface[tagged[0].0];
+        if tagged.iter().any(|(f, _)| self.face_surface[*f] != surface) {
+            self.refused(910);
+            return false;
+        }
+        let tet = self.tets[t as usize];
+        let mut best: Option<(f64, Vec<u32>, Vec<[u32; 4]>, [[u32; 3]; 2])> = None;
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                let (a, c) = (tet[i], tet[j]);
+                let rest: Vec<u32> = tet.iter().copied().filter(|x| *x != a && *x != c).collect();
+                let (b, d) = (rest[0], rest[1]);
+                let key = if a < c { [a, c] } else { [c, a] };
+                if self.curve_edges.contains_key(&key) {
+                    self.refused(912);
+                    continue;
+                }
+                let gone = [sorted3([a, b, c]), sorted3([a, c, d])];
+                let kept = [sorted3([a, b, d]), sorted3([c, b, d])];
+                if !kept.iter().all(|k| self.face_index.contains_key(k)) || !gone.iter().all(|k| self.face_index.contains_key(k)) {
+                    self.refused(914);
+                    continue;
+                }
+                let ring = self.tets_with(&[a, c]);
+                let others: Vec<u32> = ring.iter().copied().filter(|x| *x != t).collect();
+                if others.is_empty() || others.iter().any(|x| self.material[*x as usize] != self.material[others[0] as usize]) {
+                    self.refused(916);
+                    continue;
+                }
+                // Walk the fan from b to d through faces (a, c, x).
+                let mut polygon = vec![b];
+                let mut used: Vec<u32> = Vec::new();
+                let mut cur = b;
+                let mut ok = true;
+                while cur != d {
+                    let Some(next_tet) = others
+                        .iter()
+                        .copied()
+                        .find(|x| !used.contains(x) && self.tets[*x as usize].contains(&cur))
+                    else {
+                        ok = false;
+                        break;
+                    };
+                    used.push(next_tet);
+                    let Some(next) = self.tets[next_tet as usize].iter().copied().find(|n| *n != a && *n != c && *n != cur) else {
+                        ok = false;
+                        break;
+                    };
+                    if next != d && self.face_index.contains_key(&sorted3([a, c, next])) {
+                        ok = false;
+                        break;
+                    }
+                    polygon.push(next);
+                    cur = next;
+                }
+                if !ok || used.len() != others.len() || polygon.len() < 3 {
+                    self.refused(915);
+                    continue;
+                }
+                let volume = |n: [u32; 4]| {
+                    let p = self.tet_points(n);
+                    orient3d(p[0], p[1], p[2], p[3]).abs()
+                };
+                let before: f64 = others.iter().map(|x| volume(self.tets[*x as usize])).sum::<f64>() + volume(tet);
+                let before_worst = ring
+                    .iter()
+                    .map(|x| aspect_ratio(self.tet_points(self.tets[*x as usize])))
+                    .fold(0.0f64, f64::max);
+                let n = polygon.len();
+                for apex in 0..n {
+                    let mut made: Vec<[u32; 4]> = Vec::new();
+                    let mut after = 0.0;
+                    let mut worst = 0.0f64;
+                    let mut valid = true;
+                    for k in 1..(n - 1) {
+                        let tri = [polygon[apex], polygon[(apex + k) % n], polygon[(apex + k + 1) % n]];
+                        for e in [a, c] {
+                            let cand = [e, tri[0], tri[1], tri[2]];
+                            if cand.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) && !tri.contains(&b) && !tri.contains(&d) {
+                                valid = false;
+                            }
+                            match self.oriented(cand) {
+                                Some((o, v)) => {
+                                    after += v;
+                                    worst = worst.max(aspect_ratio(self.tet_points(o)));
+                                    made.push(o);
+                                }
+                                None => valid = false,
+                            }
+                        }
+                    }
+                    if !valid {
+                        self.refused(918);
+                        continue;
+                    }
+                    if (after - before).abs() > 1.0e-9 * before {
+                        self.refused(919);
+                        continue;
+                    }
+                    if worst >= before_worst {
+                        self.refused(920);
+                        continue;
+                    }
+                    if best.as_ref().is_none_or(|(w, ..)| worst < *w) {
+                        let mut old = others.clone();
+                        old.push(t);
+                        best = Some((worst, old, made, gone));
+                    }
+                }
+            }
+        }
+        let Some((_, old, made, gone)) = best else {
+            self.refused(911);
+            return false;
+        };
+        // `apply_replace` labels the new tets after `old[0]`, a real tet of the ring.
+        self.apply_replace(&old, made);
+        for k in gone {
+            if let Some(f) = self.face_index.remove(&k) {
+                self.face_alive[f] = false;
+                for x in self.faces[f] {
+                    self.node_faces[x as usize].retain(|y| *y != f as u32);
+                }
+            }
+        }
+        true
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: edge removal - the tets around an interior edge (a, b) are replaced by the best
+    //   vertex fan of the ring polygon, each triangle giving one tet with a and one with b.
+    // Inputs: the edge.
+    // Returns: true when applied.
+    // Side effects: replaces the ring's tets (fewer or as many as before), marks nodes dirty.
+    // Notes: refused on a curve edge, a ring that does not close, a tagged face through the edge,
+    //   or ring tets of different labels (a tet flat within `tol` is not material and is ignored
+    //   for that test). Like every S9 move: exact volume (1e-10 relative), strictly better worst
+    //   AR, and no new tet with all four corners on tagged surfaces. The ring's outer faces are
+    //   all kept, since every fan contains every polygon edge, so no tagged face moves.
+    fn try_remove_edge(&mut self, a: u32, b: u32) -> bool {
+        let key = if a < b { [a, b] } else { [b, a] };
+        if self.curve_edges.contains_key(&key) {
+            self.refused(1301);
+            return false;
+        }
+        let ring = self.tets_with(&[a, b]);
+        if ring.len() < 3 || ring.len() > 7 {
+            self.refused(1302);
+            return false;
+        }
+        let flat = |t: u32| {
+            let n = self.tets[t as usize];
+            let p = self.tet_points(n);
+            self.oriented(n).is_none() || orient3d(p[0], p[1], p[2], p[3]).abs() == 0.0
+        };
+        let solid: Vec<u32> = ring.iter().copied().filter(|t| !flat(*t)).collect();
+        if solid.is_empty() || solid.iter().any(|t| self.material[*t as usize] != self.material[solid[0] as usize]) {
+            self.refused(1303);
+            return false;
+        }
+        // Walk the ring: consecutive tets share a face (a, b, x).
+        let others = |t: u32| -> Vec<u32> { self.tets[t as usize].iter().copied().filter(|x| *x != a && *x != b).collect() };
+        let first = others(ring[0]);
+        let mut polygon = vec![first[0], first[1]];
+        let mut used = vec![ring[0]];
+        while used.len() < ring.len() {
+            let cur = *polygon.last().unwrap_or(&u32::MAX);
+            let Some(next) = ring.iter().copied().find(|t| !used.contains(t) && self.tets[*t as usize].contains(&cur)) else {
+                self.refused(1304);
+                return false;
+            };
+            used.push(next);
+            let Some(x) = others(next).into_iter().find(|x| *x != cur) else {
+                self.refused(1304);
+                return false;
+            };
+            if used.len() < ring.len() {
+                polygon.push(x);
+            } else if x != polygon[0] {
+                self.refused(1304);
+                return false;
+            }
+        }
+        if polygon.len() != ring.len() {
+            self.refused(1304);
+            return false;
+        }
+        for k in 0..polygon.len() {
+            if self.face_index.contains_key(&sorted3([a, b, polygon[k]])) {
+                self.refused(1305);
+                return false;
+            }
+        }
+        let volume = |n: [u32; 4]| {
+            let p = self.tet_points(n);
+            orient3d(p[0], p[1], p[2], p[3]).abs()
+        };
+        let before: f64 = ring.iter().map(|t| volume(self.tets[*t as usize])).sum();
+        let before_worst = ring.iter().map(|t| aspect_ratio(self.tet_points(self.tets[*t as usize]))).fold(0.0f64, f64::max);
+        let n = polygon.len();
+        let mut best: Option<(f64, Vec<[u32; 4]>)> = None;
+        for apex in 0..n {
+            let mut made: Vec<[u32; 4]> = Vec::new();
+            let mut after = 0.0;
+            let mut worst = 0.0f64;
+            let mut valid = true;
+            for k in 1..(n - 1) {
+                let tri = [polygon[apex], polygon[(apex + k) % n], polygon[(apex + k + 1) % n]];
+                for e in [a, b] {
+                    let cand = [e, tri[0], tri[1], tri[2]];
+                    if cand.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+                        valid = false;
+                        break;
+                    }
+                    match self.oriented(cand) {
+                        Some((o, v)) => {
+                            after += v;
+                            worst = worst.max(aspect_ratio(self.tet_points(o)));
+                            made.push(o);
+                        }
+                        None => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if !valid {
+                    break;
+                }
+            }
+            if !valid || (after - before).abs() > 1.0e-10 * before || worst >= before_worst {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(w, _)| worst < *w) {
+                best = Some((worst, made));
+            }
+        }
+        let Some((_, made)) = best else {
+            self.refused(1306);
+            return false;
+        };
+        // `apply_replace` labels the new tets after `old[0]`: put a solid tet first.
+        let mut old = solid.clone();
+        old.extend(ring.iter().copied().filter(|t| !solid.contains(t)));
+        self.apply_replace(&old, made);
         true
     }
 
@@ -1259,8 +1536,17 @@ impl Mesh {
             {
                 return None;
             }
-            if self.face_index.contains_key(&sorted3(g)) {
-                { self.refused(346); return None; }
+            if let Some(existing) = self.face_index.get(&sorted3(g)) {
+                // The remapped face is already a record of the same surface: the surface was
+                // carried twice here, across a flat tet the collapse removes (a11's sheet folds),
+                // so the two records become one. Any other coincidence is refused, and the owner
+                // checks below still require the merged face to have one tet on each side.
+                if self.face_surface[*existing] != self.face_surface[f] {
+                    { self.refused(346); return None; }
+                }
+                tagged_after.insert(sorted3(g));
+                remapped_faces.push((f, [u32::MAX; 3]));
+                continue;
             }
             tagged_after.insert(sorted3(g));
             remapped_faces.push((f, g));
@@ -1799,6 +2085,33 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             );
         }
         println!("[S9-DIAG] refusals by improve.rs line: {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
+        // `RUSTMSPT_S9_PROBE=x,y,z;x,y,z` (diagnostic, written-file coordinates): which check
+        // refuses collapsing the node nearest the first point onto the one nearest the second.
+        if let Some(probe) = std::env::var("RUSTMSPT_S9_PROBE").ok() {
+            let nearest = |q: &str| {
+                let c: Vec<f64> = q.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if c.len() != 3 {
+                    return None;
+                }
+                let q = Vec3::new(c[0], c[1], c[2]);
+                (0..mesh.points.len() as u32)
+                    .filter(|n| !mesh.node_tets[*n as usize].is_empty())
+                    .min_by(|a, b| {
+                        let (da, db) = (mesh.points[*a as usize].sub(q), mesh.points[*b as usize].sub(q));
+                        da.dot(da).total_cmp(&db.dot(db))
+                    })
+            };
+            let ids: Vec<u32> = probe.split(';').filter_map(nearest).collect();
+            if let [u, v] = ids[..] {
+                for (x, y) in [(u, v), (v, u)] {
+                    let before = mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default();
+                    let ok = mesh.plan_collapse(x, y).is_some();
+                    let after = mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default();
+                    let new: Vec<_> = after.iter().filter(|(k, n)| before.get(*k) != Some(*n)).collect();
+                    println!("[S9-PROBE] collapse {x} -> {y}: {} {:?} surfaces {:?} / {:?}", if ok { "allowed" } else { "refused" }, new, mesh.surfaces[x as usize], mesh.surfaces[y as usize]);
+                }
+            }
+        }
     }
     // Last, the folds that are flat only to the weld quantum (a float32 input's inclined plane is
     // flat to ~1e-7, which `tol` refuses). Not inside the passes: the moved tags are then
@@ -1812,6 +2125,35 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             }
         }
         (stats.bad_after, stats.worst_ar_after) = count_bad(&mut mesh);
+        if std::env::var_os("RUSTMSPT_S9_DIAG").is_some() {
+            println!("[S9-DIAG] refusals after the weld-scale unfold sweep: {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
+        }
+    }
+    // Last of all, edge removal on what is still bad (a7a_r: a flat tet with one tagged face; 2
+    // degree slivers whose shortest edge cannot collapse). Serial and in `bad_list` order.
+    {
+        let mut removed = 0usize;
+        for (_, t) in mesh.bad_list(opts) {
+            if !mesh.alive[t as usize] {
+                continue;
+            }
+            let tet = mesh.tets[t as usize];
+            'edges: for i in 0..4 {
+                for j in (i + 1)..4 {
+                    if mesh.try_remove_edge(tet[i], tet[j]) {
+                        removed += 1;
+                        break 'edges;
+                    }
+                }
+            }
+        }
+        if removed > 0 {
+            stats.flips += removed;
+            (stats.bad_after, stats.worst_ar_after) = count_bad(&mut mesh);
+        }
+        if std::env::var_os("RUSTMSPT_S9_DIAG").is_some() {
+            println!("[S9-DIAG] edge removal: {removed} applied; refusals now {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
+        }
     }
     stats.tets_after = mesh.alive.iter().filter(|a| **a).count();
     lap("count");
