@@ -6051,10 +6051,16 @@ fn plc_attempt(
     let sheet_facet: Vec<bool> =
         facet_of.iter().map(|component| classifier.slot_of(*component).is_none()).collect();
     for (face, on) in &carried {
-        if on.len() != 2 {
+        // A face of the cell's own boundary is a sheet face too when it lies inside a sheet facet
+        // (a11 near (0.5, 0.21, 0.52): the sheet runs along the lattice face x = 0.5, both cells
+        // dropped its cap for lying in their face, and nothing declared it - `[V8] pinhole_sheet`).
+        // Both cells name it; the interface pass keeps one per node set and takes its sides from
+        // geometry.
+        let boundary_face = on.len() == 1;
+        if on.len() != 2 && !(boundary_face && sheet_facet.iter().any(|s| *s)) {
             continue;
         }
-        let same_region = regions[on[0]] == regions[on[1]];
+        let same_region = boundary_face || regions[on[0]] == regions[on[1]];
         if same_region && !sheet_facet.iter().any(|s| *s) {
             continue;
         }
@@ -6072,7 +6078,7 @@ fn plc_attempt(
         // one on the plane x = 0.5817 the cube and the limb share.
         let mut named: SmallVec<[i32; 2]> = SmallVec::new();
         for (slot, facet) in facets.iter().enumerate() {
-            if facet.len() < 3 || named.contains(&facet_of[slot]) || (same_region && !sheet_facet[slot]) {
+            if facet.len() < 3 || named.contains(&facet_of[slot]) || ((same_region || boundary_face) && !sheet_facet[slot]) {
                 continue;
             }
             let Some((normal, offset, band)) =
@@ -6091,7 +6097,17 @@ fn plc_attempt(
             }
             // Without a region change the plane alone says nothing - the facet's plane runs on past
             // a sheet's rim - so the face must lie inside the facet itself.
+            // A face that IS the facet (same three corners) lies in it however thin it is: a sliver
+            // facet the sheet leaves on a cell face (a11 cell 12891: three trace points 4-7-5 on
+            // x = 0.5, area ~0) fails the strict centroid test, and it is exactly the piece of
+            // sheet the two cells' faces leave between them.
+            let is_facet = facet.len() == 3 && {
+                let mut f = [facet[0], facet[1], facet[2]];
+                f.sort_unstable();
+                f == *face
+            };
             if same_region
+                && !is_facet
                 && !crate::meshgen::cdt::inside_polygon(centre, facet, &arena.points, normal, -tol)
             {
                 continue;

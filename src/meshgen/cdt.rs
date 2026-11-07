@@ -4045,9 +4045,16 @@ pub fn facet_split_fan(
                             placed_on_surface.insert(sorted_tri(*triangle));
                             below.push(*triangle)
                         }
+                        // Only a SHEET answers None here - a solid's side is the classifier's
+                        // inside test, which always answers. A sheet separates no material, so a
+                        // boundary triangle lying in it may go to either side: it is put above and
+                        // recorded as placed, so the move that relocates on-surface triangles to the
+                        // piece they close (D-13) can still take it (a11 cell 18241: the sheet runs
+                        // along the cell's face, the split refused, and the whole-cell fan left a
+                        // hole in the sheet - `[V8] pinhole_sheet`).
                         None => {
-                            refused = Some("a boundary triangle lies wholly on the surface");
-                            break;
+                            placed_on_surface.insert(sorted_tri(*triangle));
+                            above.push(*triangle)
                         }
                     },
                 }
