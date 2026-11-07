@@ -479,6 +479,11 @@ impl Mesh {
     // Approximate mode only: the faces of `u` on surface `s` all face within the feature angle of
     // one another, so `s` is smooth at `u` and `u` may slide within the tolerance.
     fn smooth_at(&self, u: u32, s: u32) -> bool {
+        self.smooth_at_without(u, s, u32::MAX)
+    }
+
+    // AI-FUNC-SUMMARY: `smooth_at` judged only on u's faces that do not contain `v` - the faces a collapse of u onto v keeps (the others vanish with it, so their orientation does not bound the slide); returns bool; side effects: none.
+    fn smooth_at_without(&self, u: u32, s: u32, v: u32) -> bool {
         let Some(approx) = &self.approx else { return false };
         if s >= BOX_BASE || !approx.by_surface.contains_key(&s) {
             return false;
@@ -486,7 +491,7 @@ impl Mesh {
         let normals: Vec<Vec3> = self.node_faces[u as usize]
             .iter()
             .map(|f| *f as usize)
-            .filter(|f| self.face_alive[*f] && self.face_surface[*f] == s)
+            .filter(|f| self.face_alive[*f] && self.face_surface[*f] == s && !self.faces[*f].contains(&v))
             .filter_map(|f| {
                 let [a, b, c] = self.faces[f].map(|n| self.points[n as usize]);
                 let n = b.sub(a).cross(c.sub(a));
@@ -525,7 +530,7 @@ impl Mesh {
         for s in su {
             // Approximate mode: on a smooth surface the facet planes do not bind - u may go to any
             // neighbour on it, and `try_collapse` holds the faces it drags to the input.
-            if self.smooth_at(u, *s) {
+            if self.smooth_at_without(u, *s, v) {
                 if !self.surface_edge(u, v, *s) {
                     self.refused(234);
                     return false;
@@ -535,7 +540,7 @@ impl Mesh {
             let Some(planes) = self.surface_planes(u, *s) else {
                 // Approximate mode: a smooth surface lets u go to any neighbour on it; the faces
                 // it drags along are checked against the input in `try_collapse`.
-                if self.smooth_at(u, *s) && self.surface_edge(u, v, *s) {
+                if self.smooth_at_without(u, *s, v) && self.surface_edge(u, v, *s) {
                     continue;
                 }
                 self.refused(230);
@@ -1727,7 +1732,7 @@ impl Mesh {
             if n1.dot(n2) <= 0.0 || n2.dot(n2).sqrt() <= self.tol * self.tol {
                 { self.refused(343); return None; }
             }
-            if self.smooth_at(u, self.face_surface[f])
+            if self.smooth_at_without(u, self.face_surface[f], v)
                 && !self.face_within(self.face_surface[f], [a2, b2, c2])
             {
                 return None;
