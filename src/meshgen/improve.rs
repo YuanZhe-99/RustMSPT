@@ -700,6 +700,73 @@ impl Mesh {
                 }
             }
         }
+        // **Then a pattern search from there** (plan M-5.4, "optimisation-based smoothing for the
+        // worst AR"): the neighbour mean is one direction and, beside a node pinned on a curved
+        // surface, rarely the one that opens a sliver. Each free direction (the coordinate axes
+        // projected into the node's constraint planes) is tried both ways at a step shrinking from
+        // a quarter of the star's shortest edge, and a move is kept only if it strictly lowers the
+        // star's worst aspect ratio with every tet positive by the margin. The planes are the same
+        // ones the mean step obeys, so no surface, crease, box plane or curve moves. Not on a smooth
+        // surface in approximate mode, where a move must also be projected back onto the input.
+        // A tet with all four corners on tagged surfaces lies along the interface, where its
+        // centroid can sit in a chord's sag and read as the wrong material - the rule flips obey
+        // (`plan_replace`); moving a node of such a tet is left to the mean step alone (a4: five
+        // such slivers, 2.8e-11 of volume, `[V5]` PASS -> WARN, before this guard).
+        let interface_tet = star
+            .iter()
+            .any(|t| self.tets[*t as usize].iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)));
+        // Interior nodes only: a node on a surface, crease, curve or box plane keeps the mean step
+        // alone, so no surface triangulation changes through this search (the first version let
+        // it reach surface nodes and moved P3 by 1e-6 both ways on several cases).
+        if smooth.is_none() && !interface_tet && self.surfaces[u as usize].is_empty() {
+            let mut at = best.map(|(_, q)| q).unwrap_or(origin);
+            let mut value = best.map(|(w, _)| w).unwrap_or(before);
+            let shortest = star
+                .iter()
+                .flat_map(|t| {
+                    let n = self.tets[*t as usize];
+                    let p = n.map(|x| self.points[x as usize]);
+                    let mut s = f64::INFINITY;
+                    for a in 0..4 {
+                        for b in (a + 1)..4 {
+                            let d = p[b].sub(p[a]);
+                            s = s.min(d.dot(d).sqrt());
+                        }
+                    }
+                    [s]
+                })
+                .fold(f64::INFINITY, f64::min);
+            let axes: Vec<Vec3> = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)]
+                .iter()
+                .filter_map(|e| Self::project(&normals, *e))
+                .filter(|d| d.dot(*d) > 1e-12)
+                .collect();
+            if shortest.is_finite() && shortest > 0.0 && !axes.is_empty() {
+                let mut h = 0.25 * shortest;
+                for _ in 0..12 {
+                    let mut improved = false;
+                    for d in &axes {
+                        let len = d.dot(*d).sqrt();
+                        for sign in [1.0, -1.0] {
+                            let q = at.add(d.scale(sign * h / len));
+                            if let Some(w) = worst_at(self, q) {
+                                if w < value * (1.0 - 1e-12) {
+                                    value = w;
+                                    at = q;
+                                    improved = true;
+                                }
+                            }
+                        }
+                    }
+                    if !improved {
+                        h *= 0.5;
+                    }
+                }
+                if value < before && at.sub(origin).dot(at.sub(origin)) > 0.0 {
+                    best = Some((value, at));
+                }
+            }
+        }
         best.map(|(_, q)| q)
     }
 
