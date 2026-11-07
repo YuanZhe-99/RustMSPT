@@ -629,6 +629,25 @@ fn scan_faces(
             (!chords.is_empty()).then_some((slot, chords, comps))
         })
         .collect();
+    // Plan LS-7: each lattice edge's cut nodes, read once from both maps and ordered as the loop
+    // below has always visited them - by the component's place in `all_components`, then
+    // `cut_index` before `second_index` - instead of one lookup per component per map per edge.
+    let mut place: BTreeMap<i32, usize> = BTreeMap::new();
+    for (at, component) in all_components.iter().enumerate() {
+        place.entry(*component).or_insert(at);
+    }
+    let mut cuts_on_edge: std::collections::HashMap<[u32; 2], SmallVec<[(usize, u8, u32); 2]>> =
+        std::collections::HashMap::new();
+    for (which, map) in [cut_index, second_index].into_iter().enumerate() {
+        for ((edge, component), node) in map {
+            if let Some(at) = place.get(component) {
+                cuts_on_edge.entry(*edge).or_default().push((*at, which as u8, *node));
+            }
+        }
+    }
+    for list in cuts_on_edge.values_mut() {
+        list.sort_by_key(|(at, which, _)| (*at, *which));
+    }
     let mut face_chords = face_chords.into_iter().peekable();
     for (slot, (face, raw)) in unique_faces.into_iter().enumerate() {
         let (chords, comps): (SmallVec<[[Vec3; 2]; 4]>, SmallVec<[i32; 4]>) = match face_chords.peek() {
@@ -655,16 +674,12 @@ fn scan_faces(
                 // endpoints, which the readers supply (a map entry per lattice edge was
                 // hundreds of MB on the large cases).
                 let mut cuts: SmallVec<[u32; 4]> = SmallVec::new();
-                for component in all_components {
-                    for map in [&cut_index, &second_index] {
-                        if let Some(node) = map.get(&(key, *component)) {
-                            if !on_face.contains(node) {
-                                on_face.push(*node);
-                            }
-                            if !cuts.contains(node) {
-                                cuts.push(*node);
-                            }
-                        }
+                for (_, _, node) in cuts_on_edge.get(&key).into_iter().flatten() {
+                    if !on_face.contains(node) {
+                        on_face.push(*node);
+                    }
+                    if !cuts.contains(node) {
+                        cuts.push(*node);
                     }
                 }
                 if !cuts.is_empty() {
