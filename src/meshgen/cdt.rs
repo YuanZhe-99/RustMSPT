@@ -3741,6 +3741,88 @@ fn sorted_tri(t: [u32; 3]) -> [u32; 3] {
 }
 
 // AI-FUNC-SUMMARY:
+// Purpose: A triangle fan closing the one simple loop two pieces are both open along.
+// Inputs: the open edges, the two pieces, the cell's boundary triangles, and the points.
+// Returns: the patch triangles, or None when the open edges are not one simple loop or no apex
+//   fans it cleanly.
+// Side effects: None.
+// Notes: Plan M-2.3. Apexes are the loop's own vertices in order; a fan is refused when a triangle
+//   is degenerate, is already in either piece, is coplanar with a boundary triangle it shares an
+//   edge with (that would put the patch in a frozen cell face), or properly crosses a triangle of
+//   either piece (exact test).
+fn loop_patch(
+    open: &std::collections::BTreeSet<[u32; 2]>,
+    first: &[[u32; 3]],
+    second: &[[u32; 3]],
+    boundary: &[[u32; 3]],
+    points: &[Vec3],
+) -> Option<Vec<[u32; 3]>> {
+    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for e in open {
+        next.entry(e[0]).or_default().push(e[1]);
+        next.entry(e[1]).or_default().push(e[0]);
+    }
+    if next.len() < 3 || next.values().any(|n| n.len() != 2) {
+        return None;
+    }
+    let start = *next.keys().next()?;
+    let mut cycle = vec![start];
+    let mut previous = u32::MAX;
+    loop {
+        let here = *cycle.last()?;
+        let step = next[&here].iter().copied().find(|v| *v != previous)?;
+        if step == start {
+            break;
+        }
+        if cycle.contains(&step) {
+            return None;
+        }
+        previous = here;
+        cycle.push(step);
+    }
+    if cycle.len() != next.len() {
+        return None;
+    }
+    let present: std::collections::BTreeSet<[u32; 3]> =
+        first.iter().chain(second.iter()).map(|t| sorted_tri(*t)).collect();
+    let at = |i: u32| points[i as usize];
+    let in_frozen_face = |t: [u32; 3]| {
+        boundary.iter().any(|b| {
+            b.iter().filter(|v| t.contains(v)).count() >= 2
+                && t.iter().all(|v| {
+                    crate::meshgen::predicates::orient3d_filtered(at(b[0]), at(b[1]), at(b[2]), at(*v)).0 == 0
+                })
+        })
+    };
+    let n = cycle.len();
+    'apex: for k in 0..n {
+        let mut patch = Vec::with_capacity(n - 2);
+        for j in 1..n - 1 {
+            let t = [cycle[k], cycle[(k + j) % n], cycle[(k + j + 1) % n]];
+            let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+            let normal = b.sub(a).cross(c.sub(a));
+            if normal.dot(normal) <= 0.0 || present.contains(&sorted_tri(t)) || in_frozen_face(t) {
+                continue 'apex;
+            }
+            // A patch triangle may not pass through the pieces it closes (a3 bg8 L0 cell 1122: the
+            // first apex's fan crossed two triangles of the piece and left it self-intersecting).
+            let crosses = |u: [u32; 3], v: [u32; 3]| {
+                (0..3).any(|e| {
+                    let (p, q) = (u[e], u[(e + 1) % 3]);
+                    !v.contains(&p) && !v.contains(&q) && segment_crosses_triangle(at(p), at(q), at(v[0]), at(v[1]), at(v[2]))
+                })
+            };
+            if first.iter().chain(second.iter()).any(|o| crosses(t, *o) || crosses(*o, t)) {
+                continue 'apex;
+            }
+            patch.push(t);
+        }
+        return Some(patch);
+    }
+    None
+}
+
+// AI-FUNC-SUMMARY:
 // Purpose: The fallback when §7.4 declines a cell: split its frozen boundary soup by each
 //   component's cap into closed pieces and tetrahedralise each piece, so the interface stays on
 //   the surface and the cell stays conforming.
@@ -4335,6 +4417,27 @@ pub fn facet_split_fan(
                     pieces[b].len(),
                     open_a.iter().map(|e| (e, at(e[0]), at(e[1]))).collect::<Vec<_>>()
                 );
+            }
+            // **First, a hole both pieces share may be a missing piece of the cut between them**
+            // (plan M-2.3, a3 bg8 L0 cell 1122: the sphere's cap stopped one quad short of the
+            // corner where it meets the cube, the wedge inside the sphere and the cube-only rest
+            // came out open along the same four edges, and merging them dropped the sphere's cut
+            // and labelled the wedge cube-only). When the open edges are one simple loop, fan it
+            // from one of its own vertices - no triangle coplanar with a boundary triangle it
+            // shares an edge with, so nothing lands in a frozen cell face - and give the patch to
+            // both. Kept only when both pieces then close; the partition check below still has
+            // the last word. Otherwise the two are merged as before.
+            if let Some(patch) = loop_patch(&open_a, &pieces[a], &pieces[b], boundary, points) {
+                let mut with_a = pieces[a].clone();
+                let mut with_b = pieces[b].clone();
+                with_a.extend(patch.iter().copied());
+                with_b.extend(patch.iter().map(|t| [t[0], t[2], t[1]]));
+                if open_set(&with_a).is_empty() && open_set(&with_b).is_empty() {
+                    pieces[a] = with_a;
+                    pieces[b] = with_b;
+                    note_split("two pieces open along the same loop were closed by one patch");
+                    continue 'pairs;
+                }
             }
             let keys_b: BTreeMap<[u32; 3], usize> = pieces[b]
                 .iter()
