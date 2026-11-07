@@ -1698,20 +1698,24 @@ pub fn constrained_face_triangulation(
         }
         Some((t[(apex + 1) % 3], t[apex], t[(apex + 2) % 3]))
     };
+    // Every degenerate triangle is offered, in order, and the first one that can be split is: one
+    // whose long edge borders ANOTHER degenerate triangle cannot be, and stopping there left a run
+    // of collinear trace points half-repaired (a3 bg8 L0, face (356, 366, 438): 2367-2370 on the
+    // cube's top edge, two triangles of area ~1e-15 x longest^2 frozen into cell 1713's boundary).
     for _round in 0..tris.len() {
-        let Some((at, (a, b, c))) = tris
+        let mut done = false;
+        let offered: Vec<(usize, (u32, u32, u32))> = tris
             .iter()
             .enumerate()
-            .find_map(|(at, t)| degenerate(*t).map(|abc| (at, abc)))
-        else {
-            break;
-        };
+            .filter_map(|(at, t)| degenerate(*t).map(|abc| (at, abc)))
+            .collect();
+        for (at, (a, b, c)) in offered {
         let Some(other) = (0..tris.len()).find(|o| {
             *o != at && tris[*o].contains(&a) && tris[*o].contains(&c)
         }) else {
-            break;
+            continue;
         };
-        let Some(d) = tris[other].iter().copied().find(|v| *v != a && *v != c) else { break };
+        let Some(d) = tris[other].iter().copied().find(|v| *v != a && *v != c) else { continue };
         let first = [a, b, d];
         let second = [b, c, d];
         let area = |t: [u32; 3]| {
@@ -1720,13 +1724,19 @@ pub fn constrained_face_triangulation(
             n.dot(n).sqrt()
         };
         if area(first) <= 0.0 || area(second) <= 0.0 || degenerate(first).is_some() || degenerate(second).is_some() {
-            break;
+            continue;
         }
         let (hi, lo) = (at.max(other), at.min(other));
         tris.remove(hi);
         tris.remove(lo);
         tris.push(first);
         tris.push(second);
+        done = true;
+        break;
+        }
+        if !done {
+            break;
+        }
     }
 
     // --- wind every triangle with the face ---
