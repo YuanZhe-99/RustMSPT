@@ -522,6 +522,30 @@ impl Mesh {
     }
 
     fn allowed(&self, u: u32, v: u32) -> bool {
+        // Approximate mode only: within the coincidence tolerance (`eps`, ten weld quanta) v may
+        // stand for u even where the exact rules below would not let u slide there. a7a/a8's
+        // bottom faces cross lattice edges 1.6e-4 (0.9 eps) inside a plate's sharp edge, and the
+        // tagged faces joining that point to the side face form a sub-eps chamfer that pins every
+        // node along the crease. The mode already accepts surface motion up to its tolerance, far
+        // above eps; in exact mode the same merges left a faceted sphere (a1: 324 -> 504 bad tets,
+        // `[V13]` WARN). u must lie on no curve: merging two curve nodes made a duplicate curve
+        // edge (p1, `[V1]`). `plan_collapse` keeps every curve node's labels.
+        let d = self.points[u as usize].sub(self.points[v as usize]);
+        // Nor near an intersection curve (a node on a curve and on two or more surfaces): the merges
+        // removed material a curve node's `[V9]` within-eps exemption relied on (a9: WARN -> FAIL).
+        if self.approx.is_some()
+            && self.weld > 0.0
+            && d.dot(d).sqrt() <= 10.0 * self.weld
+            && self.curve_ids[u as usize].is_empty()
+            && !self.node_tets[u as usize].iter().any(|t| {
+                self.alive[*t as usize]
+                    && self.tets[*t as usize].iter().any(|w| {
+                        !self.curve_ids[*w as usize].is_empty() && self.surfaces[*w as usize].len() >= 2
+                    })
+            })
+        {
+            return true;
+        }
         let (su, sv) = (&self.surfaces[u as usize], &self.surfaces[v as usize]);
         if !su.is_subset(sv) || !self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize]) {
             { self.refused(226); return false; }
@@ -1667,6 +1691,22 @@ impl Mesh {
         if gone.is_empty() {
             { self.refused(278); return None; }
         }
+        // No curve node may lose the last tet of a label: `[V9]` asks every node on a curve for the
+        // components meeting there, and a collapse that removes the only tet of one around such a
+        // node takes that component away from it (a9, once weld-scale merges were allowed).
+        for t in &gone {
+            for w in self.tets[*t as usize] {
+                if w == u || w == v || self.curve_ids[w as usize].is_empty() {
+                    continue;
+                }
+                let around: Vec<u32> = self.node_tets[w as usize].iter().copied().filter(|x| self.alive[*x as usize]).collect();
+                let before: BTreeSet<(i32, i32)> = around.iter().map(|x| self.material[*x as usize]).collect();
+                let after: BTreeSet<(i32, i32)> = around.iter().filter(|x| !gone.contains(x)).map(|x| self.material[*x as usize]).collect();
+                if before != after {
+                    { self.refused(279); return None; }
+                }
+            }
+        }
         let old_worst = star
             .iter()
             .map(|t| aspect_ratio(self.tet_points(self.tets[*t as usize])))
@@ -1857,6 +1897,10 @@ impl Mesh {
             self.node_faces[v as usize].push(f as u32);
         }
         self.node_faces[u as usize].clear();
+        // A weld-scale merge carries u's surfaces over to v (a no-op for an ordinary collapse,
+        // where `allowed` required them to be v's already; a weld merge never has a curve at u).
+        let us = self.surfaces[u as usize].clone();
+        self.surfaces[v as usize].extend(us);
         if !self.curve_ids[u as usize].is_empty() {
             let edges: Vec<([u32; 2], i32)> = self
                 .curve_edges
@@ -2309,7 +2353,7 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                     let ok = mesh.plan_collapse(x, y).is_some();
                     let after = mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default();
                     let new: Vec<_> = after.iter().filter(|(k, n)| before.get(*k) != Some(*n)).collect();
-                    println!("[S9-PROBE] collapse {x} -> {y}: {} {:?} surfaces {:?} / {:?}", if ok { "allowed" } else { "refused" }, new, mesh.surfaces[x as usize], mesh.surfaces[y as usize]);
+                    println!("[S9-PROBE] collapse {x} -> {y}: {} {:?} surfaces {:?} / {:?} curves {:?} / {:?} distance {:.3e} weld {:.3e}", if ok { "allowed" } else { "refused" }, new, mesh.surfaces[x as usize], mesh.surfaces[y as usize], mesh.curve_ids[x as usize], mesh.curve_ids[y as usize], mesh.points[x as usize].sub(mesh.points[y as usize]).dot(mesh.points[x as usize].sub(mesh.points[y as usize])).sqrt(), mesh.weld);
                     for f in &mesh.node_faces[x as usize] {
                         let f = *f as usize;
                         if !mesh.face_alive[f] {
