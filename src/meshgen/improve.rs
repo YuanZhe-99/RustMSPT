@@ -555,6 +555,16 @@ impl Mesh {
         // `[V13]` WARN). u must lie on no curve: merging two curve nodes made a duplicate curve
         // edge (p1, `[V1]`). `plan_collapse` keeps every curve node's labels.
         let d = self.points[u as usize].sub(self.points[v as usize]);
+        // Below the weld quantum u and v are one point to the mesher; when v carries every surface
+        // and curve u does the merge changes nothing it can tell apart (p1: two nodes 6e-7 apart on
+        // curve 401 under a 2e-6 weld, refused by the plane test and holding AR 2.8e3). Both modes.
+        if self.weld > 0.0
+            && d.dot(d).sqrt() <= self.weld
+            && self.surfaces[u as usize].is_subset(&self.surfaces[v as usize])
+            && self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize])
+        {
+            return true;
+        }
         // Nor near an intersection curve (a node on a curve and on two or more surfaces): the merges
         // removed material a curve node's `[V9]` within-eps exemption relied on (a9: WARN -> FAIL).
         if self.approx.is_some()
