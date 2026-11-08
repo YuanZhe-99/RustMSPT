@@ -2570,6 +2570,13 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
     // (R-P2). Under `RUSTMSPT_S9_DIAG` every move is evaluated serially, so its refusal counts
     // are the serial search's.
     let speculate = !mesh.diag;
+    // The final rounds add nodes and change connectivity the passes never saw: run the whole
+    // sequence twice, the second time only if the first round of final moves changed anything.
+    let mut last_final = usize::MAX;
+    for _outer in 0..2 {
+    if last_final == 0 {
+        break;
+    }
     for _ in 0..opts.max_passes {
         let mut order: Vec<(f64, u32)> = mesh.bad_list(opts);
         order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -2881,6 +2888,8 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
     }
     if std::env::var_os("RUSTMSPT_S9_DIAG").is_some() {
         println!("[S9-DIAG] final rounds: {removed} edge removal(s)/surface flip(s), {final_collapses} collapse(s); refusals now {:?}", mesh.refusals.lock().map(|m| m.clone()).unwrap_or_default());
+    }
+    last_final = removed + final_collapses;
     }
     stats.tets_after = mesh.alive.iter().filter(|a| **a).count();
     lap("count");
