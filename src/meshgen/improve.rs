@@ -610,12 +610,13 @@ impl Mesh {
         }
         // Nor near an intersection curve (a node on a curve and on two or more surfaces): the merges
         // removed material a curve node's `[V9]` within-eps exemption relied on (a9: WARN -> FAIL).
-        // Between eps and 2 eps only where every tagged face u drags along stays within eps of the
-        // input (a6_r/a8_r: pairs 1.6-1.9e-4 apart by an intersection curve; unguarded, the wider
+        // Between eps and 5 eps only where no tagged face u drags along ends more than eps further
+        // from the input than it was (2026-11-08: 2 eps -> 5 eps, AR>10 2,342 -> 2,034; 10 eps
+        // added little and cost a3/a9 a few tets) (a6_r/a8_r: pairs 1.6-1.9e-4 apart by an intersection curve; unguarded, the wider
         // merge moved a8's boundary 0.5 % off the input).
         let dist = d.dot(d).sqrt();
         let near = dist <= 10.0 * self.weld
-            || (dist <= 20.0 * self.weld && self.drag_within_eps(u, v));
+            || (dist <= 50.0 * self.weld && self.drag_within_eps(u, v));
         if self.approx.is_some()
             && self.weld > 0.0
             && near
@@ -731,7 +732,7 @@ impl Mesh {
                 let dist = d.dot(d).sqrt();
                 // Approximate mode: up to 2 eps where every tagged face u drags stays within eps of
                 // the input (a12: a 2.4e-4 stub of the box-clip curve held AR 349).
-                let guarded = self.approx.is_some() && dist <= 20.0 * self.weld && self.drag_within_eps(u, v);
+                let guarded = self.approx.is_some() && dist <= 50.0 * self.weld && self.drag_within_eps(u, v);
                 if dist <= 10.0 * self.weld || guarded {
                     continue;
                 }
