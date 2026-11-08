@@ -521,6 +521,24 @@ impl Mesh {
         samples.iter().all(|q| input.nearest(*q, approx.tol).is_some())
     }
 
+    // AI-FUNC-SUMMARY: Whether a tet with all four corners on tagged surfaces risks being read as the wrong material - true in exact mode; in approximate mode true unless every corner is held by exactly one flat plane on each of its surfaces (a flat surface has no chord sag for the centroid to fall into; a7a's plate gap is all such tets); returns bool; side effects: none.
+    fn sag_risk(&self, t: [u32; 4]) -> bool {
+        if !t.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+            return false;
+        }
+        // Approximate mode only: in exact mode the same relaxation measured neutral (AR>10
+        // 45,028 -> 45,038) with scattered small losses.
+        if self.approx.is_none() {
+            return true;
+        }
+        !t.iter().all(|x| {
+            self.curve_ids[*x as usize].is_empty()
+                && self.surfaces[*x as usize].iter().all(|s| {
+                    *s >= BOX_BASE || self.surface_planes(*x, *s).is_some_and(|p| p.len() == 1)
+                })
+        })
+    }
+
     fn allowed(&self, u: u32, v: u32) -> bool {
         // Approximate mode only: within the coincidence tolerance (`eps`, ten weld quanta) v may
         // stand for u even where the exact rules below would not let u slide there. a7a/a8's
@@ -823,7 +841,7 @@ impl Mesh {
         // such slivers, 2.8e-11 of volume, `[V5]` PASS -> WARN, before this guard).
         let interface_tet = star
             .iter()
-            .any(|t| self.tets[*t as usize].iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)));
+            .any(|t| self.sag_risk(self.tets[*t as usize]));
         // Interior nodes only: a node on a surface, crease, curve or box plane keeps the mean step
         // alone, so no surface triangulation changes through this search (the first version let
         // it reach surface nodes and moved P3 by 1e-6 both ways on several cases).
@@ -951,7 +969,7 @@ impl Mesh {
             // A tet with all four corners on tagged surfaces lies along the interface, where its
             // centroid can sit between a chord and the curved surface it approximates and read as
             // the wrong material (a3: two such slivers, `[V5]` PASS -> WARN). Flips may not make one.
-            if t.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+            if self.sag_risk(*t) {
                 return None;
             }
             let Some((o, v)) = self.oriented(*t) else { return None };
@@ -1418,7 +1436,7 @@ impl Mesh {
                 let tri = [polygon[apex], polygon[(apex + k) % n], polygon[(apex + k + 1) % n]];
                 for e in [a, b] {
                     let cand = [e, tri[0], tri[1], tri[2]];
-                    if cand.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+                    if self.sag_risk(cand) {
                         valid = false;
                         break;
                     }
@@ -1586,7 +1604,7 @@ impl Mesh {
                     let tri = [polygon[apex], polygon[(apex + j) % k], polygon[(apex + j + 1) % k]];
                     for e in [a, b] {
                         let cand = [e, tri[0], tri[1], tri[2]];
-                        if cand.iter().all(|x| self.surfaces[*x as usize].iter().any(|s| *s < BOX_BASE)) {
+                        if self.sag_risk(cand) {
                             valid = false;
                             break 'fan;
                         }
