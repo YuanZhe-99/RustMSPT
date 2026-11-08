@@ -622,6 +622,14 @@ impl Mesh {
                 .filter(|(e, id)| *id == c && e.contains(&u))
                 .map(|(e, _)| if e[0] == u { e[1] } else { e[0] })
                 .collect();
+            // The end of a curve piece within the coincidence tolerance of its only neighbour v:
+            // the collapse shortens the curve by less than eps (a9: 4.2e-5 against 1.7e-4).
+            if neighbours.len() == 1 && neighbours[0] == v {
+                let d = self.points[u as usize].sub(self.points[v as usize]);
+                if d.dot(d).sqrt() <= 10.0 * self.weld {
+                    continue;
+                }
+            }
             if neighbours.len() != 2 {
                 { self.refused(249); return false; }
             }
