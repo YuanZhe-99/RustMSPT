@@ -669,12 +669,13 @@ impl Mesh {
             let d = self.points[u as usize].sub(self.points[v as usize]);
             // Intersection curves only (u on two or more surfaces): joining one body's own sharp
             // edges left a7b_r a misattributed cell.
-            self.surfaces[u as usize].len() >= 2
-                && eu.len() == 1
-                && ev.len() == 1
-                && eu[0] != ev[0]
-                && !self.curve_edges.contains_key(&if u < v { [u, v] } else { [v, u] })
-                && d.dot(d).sqrt() <= approx.tol
+            let open = eu.len() == 1 && ev.len() == 1 && !self.curve_edges.contains_key(&if u < v { [u, v] } else { [v, u] });
+            // Two pieces of one body's sharp edge (or of one curve id) that stop short of each
+            // other: within 5 eps and only where the dragged faces stay within eps of where they
+            // were (a6a_r: curve 6 broken 5.5e-4 apart; unguarded this once mislabelled a cell on
+            // a7b_r).
+            let near_gap = open && d.dot(d).sqrt() <= 50.0 * self.weld && self.drag_within_eps(u, v);
+            (self.surfaces[u as usize].len() >= 2 && open && eu[0] != ev[0] && d.dot(d).sqrt() <= approx.tol) || near_gap
         });
         let chain = chain || join;
         let (su, sv) = (&self.surfaces[u as usize], &self.surfaces[v as usize]);
