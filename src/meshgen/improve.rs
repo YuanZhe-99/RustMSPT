@@ -1950,6 +1950,95 @@ impl Mesh {
     }
 
     // Try to collapse u onto v; apply it and return true when every check passes.
+    // AI-FUNC-SUMMARY:
+    // Purpose: approximate mode - contract edge (u, v) to its midpoint: v moves to the midpoint, then
+    //   u collapses onto it. Collapsing onto an endpoint can invert a neighbour that the midpoint
+    //   does not (a8_r: both directions of a 4.2e-4 curve edge refused, 304 and 343).
+    // Inputs: the edge.
+    // Returns: true when applied.
+    // Side effects: moves v and collapses u; on refusal v is restored exactly.
+    // Notes: v's move keeps every tet around it positive by the `oriented` margin and every tagged
+    //   face it drags within eps of where it was (`drag_within_eps` from v's side); the collapse runs
+    //   every usual check.
+    fn try_midpoint_collapse(&mut self, u: u32, v: u32) -> bool {
+        if self.approx.is_none() {
+            return false;
+        }
+        // The midpoint must keep v's own constraints: u on every surface and curve v is on (so a
+        // box plane or flat face both share holds it), and a curve through v runs along (u, v).
+        let key = if u < v { [u, v] } else { [v, u] };
+        if !self.surfaces[v as usize].is_subset(&self.surfaces[u as usize])
+            || !self.curve_ids[v as usize].is_subset(&self.curve_ids[u as usize])
+            || (!self.curve_ids[v as usize].is_empty() && !self.curve_edges.contains_key(&key))
+        {
+            self.refused(1700);
+            return false;
+        }
+        let old = self.points[v as usize];
+        let mid = old.add(self.points[u as usize]).scale(0.5);
+        // v's own move: valid tets, none of v's tets that the collapse will not re-check (those
+        // without u) worse than the worst of the two stars now, and a small surface change.
+        let star_worst = self.node_tets[u as usize]
+            .iter()
+            .chain(self.node_tets[v as usize].iter())
+            .filter(|t| self.alive[**t as usize])
+            .map(|t| aspect_ratio(self.tet_points(self.tets[*t as usize])))
+            .fold(0.0f64, f64::max);
+        for t in self.node_tets[v as usize].iter().copied().filter(|t| self.alive[*t as usize]).collect::<Vec<u32>>() {
+            let tet = self.tets[t as usize];
+            let p = tet.map(|x| if x == v { mid } else { self.points[x as usize] });
+            if !tet.contains(&u) && aspect_ratio(p) >= star_worst {
+                self.refused(1704);
+                return false;
+            }
+            let mut longest = 0.0f64;
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    let d = p[j].sub(p[i]);
+                    longest = longest.max(d.dot(d));
+                }
+            }
+            if orient3d(p[0], p[1], p[2], p[3]) <= longest * self.tol {
+                self.refused(1701);
+                return false;
+            }
+        }
+        let eps = 10.0 * self.weld;
+        for f in self.node_faces[v as usize].clone() {
+            let f = f as usize;
+            if !self.face_alive[f] {
+                continue;
+            }
+            let s = self.face_surface[f];
+            let before = self.faces[f].map(|x| self.points[x as usize]);
+            let after = self.faces[f].map(|x| if x == v { mid } else { self.points[x as usize] });
+            match (self.face_deviation(s, before), self.face_deviation(s, after)) {
+                (Some(a), Some(b)) if b <= a + eps => {}
+                _ => {
+                    self.refused(1702);
+                    return false;
+                }
+            }
+        }
+        self.points[v as usize] = mid;
+        // The collapse is judged against the stars as they were, not against v's moved position.
+        let plan = self.plan_collapse(u, v).filter(|plan| {
+            plan.new_tets.iter().all(|n| aspect_ratio(self.tet_points(*n)) < star_worst)
+        });
+        match plan {
+            Some(plan) => {
+                self.apply_smooth(v, mid);
+                self.apply_collapse(plan);
+                true
+            }
+            None => {
+                self.points[v as usize] = old;
+                self.refused(1703);
+                false
+            }
+        }
+    }
+
     fn try_collapse(&mut self, u: u32, v: u32) -> bool {
         match self.plan_collapse(u, v) {
             Some(plan) => {
@@ -2734,6 +2823,25 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                     removed += 1;
                     break;
                 }
+            }
+        }
+        // Then contract the shortest edge of what is still bad to its midpoint (approximate mode).
+        for (_, t) in mesh.bad_list(opts) {
+            if !mesh.alive[t as usize] {
+                continue;
+            }
+            let tet = mesh.tets[t as usize];
+            let mut edges: Vec<(f64, u32, u32)> = Vec::new();
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    let d = mesh.points[tet[i] as usize].sub(mesh.points[tet[j] as usize]);
+                    edges.push((d.dot(d), tet[i], tet[j]));
+                }
+            }
+            edges.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
+            let (_, x, y) = edges[0];
+            if mesh.try_midpoint_collapse(x, y) || mesh.try_midpoint_collapse(y, x) {
+                final_collapses += 1;
             }
         }
         // Last resort for what is still bad: split its longest edge at the midpoint.
