@@ -2042,6 +2042,93 @@ impl Mesh {
         }
     }
 
+    // AI-FUNC-SUMMARY:
+    // Purpose: Slide a node of a straight curve along that curve, to the position between its two
+    //   curve neighbours that most lowers the worst aspect ratio of its star.
+    // Inputs: the node.
+    // Returns: true when moved.
+    // Side effects: moves the node (`apply_smooth`) and marks its neighbourhood dirty.
+    // Notes: The node and both curve neighbours are collinear within `tol` (`constraint_planes`),
+    //   and the node stays strictly between them, so the curve's shape does not change. Every tagged
+    //   face the node drags stays within eps of where it was (approximate mode) or keeps the curve
+    //   in its plane (exact mode). The mean step rarely helps such a node: beside a point where a
+    //   curve meets a crease at a shallow angle (a3: the sphere crossing a cube edge) the node sits
+    //   one short step from the point and every tet with its base on the crease's face is flat.
+    fn try_curve_slide(&mut self, u: u32) -> bool {
+        if self.curve_ids[u as usize].is_empty() || self.constraint_planes(u).is_none() {
+            return false;
+        }
+        let ends: Vec<u32> = self.curve_edges.keys().filter(|e| e.contains(&u)).map(|e| if e[0] == u { e[1] } else { e[0] }).collect();
+        if ends.len() != 2 {
+            return false;
+        }
+        let origin = self.points[u as usize];
+        let star: Vec<u32> = self.node_tets[u as usize].iter().copied().filter(|t| self.alive[*t as usize]).collect();
+        let worst_at = |mesh: &Mesh, q: Vec3| -> Option<f64> {
+            let mut worst = 0.0f64;
+            for t in &star {
+                let p = mesh.tets[*t as usize].map(|n| if n == u { q } else { mesh.points[n as usize] });
+                let mut longest = 0.0f64;
+                for a in 0..4 {
+                    for b in (a + 1)..4 {
+                        let d = p[b].sub(p[a]);
+                        longest = longest.max(d.dot(d));
+                    }
+                }
+                if orient3d(p[0], p[1], p[2], p[3]) <= longest * mesh.tol {
+                    return None;
+                }
+                worst = worst.max(aspect_ratio(p));
+            }
+            Some(worst)
+        };
+        let Some(before) = worst_at(self, origin) else { return false };
+        let dir = self.points[ends[1] as usize].sub(self.points[ends[0] as usize]);
+        let dl = dir.dot(dir).sqrt();
+        if dl <= 0.0 {
+            return false;
+        }
+        let dir = dir.scale(1.0 / dl);
+        let eps = 10.0 * self.weld;
+        let faces_ok = |mesh: &Mesh, q: Vec3| -> bool {
+            mesh.node_faces[u as usize].iter().all(|f| {
+                let f = *f as usize;
+                if !mesh.face_alive[f] {
+                    return true;
+                }
+                let before = mesh.faces[f].map(|x| mesh.points[x as usize]);
+                if mesh.approx.is_some() {
+                    let s = mesh.face_surface[f];
+                    let after = mesh.faces[f].map(|x| if x == u { q } else { mesh.points[x as usize] });
+                    matches!((mesh.face_deviation(s, before), mesh.face_deviation(s, after)), (Some(a), Some(b)) if b <= a + eps)
+                } else {
+                    let n = before[1].sub(before[0]).cross(before[2].sub(before[0]));
+                    let l = n.dot(n).sqrt();
+                    l > 0.0 && (n.dot(dir) / l).abs() <= 1e-9
+                }
+            })
+        };
+        let mut best: Option<(f64, Vec3)> = None;
+        for end in &ends {
+            let to = self.points[*end as usize].sub(origin);
+            for k in 1..8 {
+                let q = origin.add(to.scale(k as f64 / 8.0));
+                if let Some(w) = worst_at(self, q) {
+                    if w < before * (1.0 - 1e-12) && best.is_none_or(|(b, _)| w < b) && faces_ok(self, q) {
+                        best = Some((w, q));
+                    }
+                }
+            }
+        }
+        match best {
+            Some((_, q)) => {
+                self.apply_smooth(u, q);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn try_collapse(&mut self, u: u32, v: u32) -> bool {
         match self.plan_collapse(u, v) {
             Some(plan) => {
@@ -2852,6 +2939,18 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             for (_, x, y) in edges.iter().copied() {
                 if mesh.try_midpoint_collapse(x, y) || mesh.try_midpoint_collapse(y, x) {
                     final_collapses += 1;
+                    break;
+                }
+            }
+        }
+        // Then slide the curve nodes of what is still bad along their straight curves.
+        for (_, t) in mesh.bad_list(opts) {
+            if !mesh.alive[t as usize] {
+                continue;
+            }
+            for x in mesh.tets[t as usize] {
+                if mesh.try_curve_slide(x) {
+                    removed += 1;
                     break;
                 }
             }
