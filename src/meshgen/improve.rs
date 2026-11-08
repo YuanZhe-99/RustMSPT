@@ -513,6 +513,11 @@ impl Mesh {
     // Approximate mode: every sample of face (a, b, c) - corners, edge midpoints, centroid - within
     // the tolerance of surface `s` of the input.
     fn face_within(&self, s: u32, f: [Vec3; 3]) -> bool {
+        self.face_within_by(s, f, self.approx.as_ref().map_or(0.0, |a| a.tol))
+    }
+
+    // AI-FUNC-SUMMARY: `face_within` at an explicit distance bound; returns bool; side effects: none.
+    fn face_within_by(&self, s: u32, f: [Vec3; 3], bound: f64) -> bool {
         let Some(approx) = &self.approx else { return false };
         let Some(input) = approx.by_surface.get(&s) else { return false };
         let samples = [
@@ -524,7 +529,7 @@ impl Mesh {
             f[2].add(f[0]).scale(0.5),
             f[0].add(f[1]).add(f[2]).scale(1.0 / 3.0),
         ];
-        samples.iter().all(|q| input.nearest(*q, approx.tol).is_some())
+        samples.iter().all(|q| input.nearest(*q, bound).is_some())
     }
 
     // AI-FUNC-SUMMARY: Whether a tet with all four corners on tagged surfaces risks being read as the wrong material - true in exact mode; in approximate mode true unless every corner is held by exactly one flat plane on each of its surfaces (a flat surface has no chord sag for the centroid to fall into; a7a's plate gap is all such tets); returns bool; side effects: none.
@@ -567,9 +572,23 @@ impl Mesh {
         }
         // Nor near an intersection curve (a node on a curve and on two or more surfaces): the merges
         // removed material a curve node's `[V9]` within-eps exemption relied on (a9: WARN -> FAIL).
+        // Between eps and 2 eps only where every tagged face u drags along stays within eps of the
+        // input (a6_r/a8_r: pairs 1.6-1.9e-4 apart by an intersection curve; unguarded, the wider
+        // merge moved a8's boundary 0.5 % off the input).
+        let dist = d.dot(d).sqrt();
+        let near = dist <= 10.0 * self.weld
+            || (dist <= 20.0 * self.weld
+                && self.node_faces[u as usize].iter().all(|f| {
+                    let f = *f as usize;
+                    if !self.face_alive[f] || self.faces[f].contains(&v) {
+                        return true;
+                    }
+                    let g = self.faces[f].map(|x| if x == u { self.points[v as usize] } else { self.points[x as usize] });
+                    self.face_within_by(self.face_surface[f], g, 10.0 * self.weld)
+                }));
         if self.approx.is_some()
             && self.weld > 0.0
-            && d.dot(d).sqrt() <= 10.0 * self.weld
+            && near
             && self.curve_ids[u as usize].is_empty()
             && (self.surfaces[u as usize].is_subset(&self.surfaces[v as usize])
                 || !self.node_tets[u as usize].iter().any(|t| {
