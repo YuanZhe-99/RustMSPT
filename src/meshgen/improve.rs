@@ -546,8 +546,47 @@ impl Mesh {
         {
             return true;
         }
+        // A curve chain whose segments carry different ids (a3's intersection polyline: one id per
+        // segment): u with exactly two curve edges in all, one of them (u, v), straight within the
+        // coincidence tolerance, may go to v along the chain - v takes the other segment's id. The
+        // per-id rule below would refuse it, since u and v never share their whole id sets.
+        let chain_edges: Vec<([u32; 2], i32)> = if self.curve_ids[u as usize].is_empty() {
+            Vec::new()
+        } else {
+            self.curve_edges.iter().filter(|(e, _)| e.contains(&u)).map(|(e, c)| (*e, *c)).collect()
+        };
+        // ... unless v and u's other neighbour w already share a curve edge: remapping (u, w) onto
+        // it would write that curve cell twice (p1, `[V1]` duplicate cell).
+        let chain = chain_edges.len() == 2
+            && chain_edges.iter().any(|(e, _)| e.contains(&v))
+            && chain_edges.iter().all(|(e, _)| {
+                let w = if e[0] == u { e[1] } else { e[0] };
+                w == v || !self.curve_edges.contains_key(&if v < w { [v, w] } else { [w, v] })
+            })
+            && {
+                let other = |e: &[u32; 2]| if e[0] == u { e[1] } else { e[0] };
+                let (a, b, p) = (
+                    self.points[other(&chain_edges[0].0) as usize],
+                    self.points[other(&chain_edges[1].0) as usize],
+                    self.points[u as usize],
+                );
+                let d = b.sub(a);
+                let l = d.dot(d).sqrt();
+                l > 0.0 && d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l <= self.tol.max(10.0 * self.weld)
+            };
+        // Any curve collapse: a curve neighbour w of u that already shares a curve edge with v would
+        // see (u, w) remapped onto it and the curve cell written twice (p1, `[V1]`).
+        if !self.curve_ids[u as usize].is_empty()
+            && self.curve_edges.keys().filter(|e| e.contains(&u)).any(|e| {
+                let w = if e[0] == u { e[1] } else { e[0] };
+                w != v && self.curve_edges.contains_key(&if v < w { [v, w] } else { [w, v] })
+            })
+        {
+            self.refused(227);
+            return false;
+        }
         let (su, sv) = (&self.surfaces[u as usize], &self.surfaces[v as usize]);
-        if !su.is_subset(sv) || !self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize]) {
+        if !su.is_subset(sv) || (!chain && !self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize])) {
             { self.refused(226); return false; }
         }
         let (pu, pv) = (self.points[u as usize], self.points[v as usize]);
@@ -579,6 +618,9 @@ impl Mesh {
                 { self.refused(233); return false; }
             }
         }
+        if chain {
+            return true;
+        }
         // A curve through u: uv must be one of its edges and the curve straight at u.
         for c in &self.curve_ids[u as usize] {
             let key = if u < v { [u, v] } else { [v, u] };
@@ -601,7 +643,12 @@ impl Mesh {
             );
             let d = b.sub(a);
             let l = d.dot(d).sqrt();
-            if l <= 0.0 || d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l > self.tol {
+            // Straight within the coincidence tolerance: removing a curve vertex moves the curve by
+            // its sagitta, and below eps that is the mesher's own identity scale (owner,
+            // 2026-11-06). a3's sphere-cube intersection polyline has vertices 3.5e-4 apart on a
+            // radius-0.2 circle - a 3e-7 sagitta - and the tets on them reached AR 313.
+            let straight = self.tol.max(10.0 * self.weld);
+            if l <= 0.0 || d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l > straight {
                 { self.refused(259); return false; }
             }
         }
@@ -1901,6 +1948,9 @@ impl Mesh {
         // where `allowed` required them to be v's already; a weld merge never has a curve at u).
         let us = self.surfaces[u as usize].clone();
         self.surfaces[v as usize].extend(us);
+        // A chain collapse hands v the ids of u's other segment (a no-op otherwise).
+        let uc = self.curve_ids[u as usize].clone();
+        self.curve_ids[v as usize].extend(uc);
         if !self.curve_ids[u as usize].is_empty() {
             let edges: Vec<([u32; 2], i32)> = self
                 .curve_edges
