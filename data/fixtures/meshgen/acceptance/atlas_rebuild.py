@@ -12,9 +12,12 @@
                     cases are published as `<case>S` (use `S=` for no suffix, e.g. `=data/output/x/ref`).
   --carry OLD_OUT   a previous OUT: every case not rebuilt here keeps its old manifest entry and
                     parts (the reference datasets are not re-run with every step).
+  --keep-remote     with --carry: a carried case whose parts are missing locally keeps its entry
+                    anyway (its parts are already on the server); without it such a case is dropped.
   --updated DATE    written into the manifest; defaults to today.
 
-Writes OUT/index.html, OUT/progress.json (both from atlas/), OUT/manifest.json, OUT/data/*.wasm and
+`publish.json["files"]` lists every file the new manifest references, including parts kept on the
+server; anything else on the server is to be nulled. Writes OUT/index.html, OUT/progress.json (both from atlas/), OUT/manifest.json, OUT/data/*.wasm and
 OUT/publish.json - the publish batches in order (data first, manifest and progress last), each at
 most 55 MB. Byte-identical cases share one set of parts (a4b -> a4). Refuses to finish when the
 whole version would exceed the artifact host's 256 MiB per-version limit. Needs numpy.
@@ -43,6 +46,7 @@ def main():
     ap.add_argument("--approx")
     ap.add_argument("--extra", action="append", default=[])
     ap.add_argument("--carry")
+    ap.add_argument("--keep-remote", action="store_true")
     ap.add_argument("--updated", default=datetime.date.today().isoformat())
     args = ap.parse_args()
 
@@ -74,13 +78,19 @@ def main():
         entries[name] = entry
         print(f"{name}: {entry['tets']} tets, {entry['bytes'] / 1e6:.1f} MB", flush=True)
 
+    remote = set()
     if args.carry:
         old = json.load(open(os.path.join(args.carry, "manifest.json")))
         for entry in old["cases"]:
             if entry["case"] in entries:
                 continue
             if not all(os.path.exists(os.path.join(args.carry, b)) for b in entry["bin"]):
-                print(f"{entry['case']}: carried parts missing in {args.carry}, dropped", flush=True)
+                if args.keep_remote:
+                    remote.update(entry["bin"])
+                    entries[entry["case"]] = entry
+                    print(f"{entry['case']}: carried, parts kept on the server", flush=True)
+                else:
+                    print(f"{entry['case']}: carried parts missing in {args.carry}, dropped", flush=True)
                 continue
             for b in entry["bin"]:
                 shutil.copy(os.path.join(args.carry, b), os.path.join(out, b))
@@ -91,6 +101,8 @@ def main():
     seen = {}
     for name in sorted(entries):
         e = entries[name]
+        if any(b in remote for b in e["bin"]):
+            continue
         digest = hashlib.sha256(b"".join(open(os.path.join(out, b), "rb").read() for b in e["bin"])).hexdigest()
         if digest in seen and seen[digest] != name:
             for b in e["bin"]:
@@ -106,10 +118,12 @@ def main():
     shutil.copy(os.path.join(HERE, "atlas", "index.html"), os.path.join(out, "index.html"))
     shutil.copy(os.path.join(HERE, "atlas", "progress.json"), os.path.join(out, "progress.json"))
 
-    parts = sorted({b for e in manifest["cases"] for b in e["bin"]})
+    every = sorted({b for e in manifest["cases"] for b in e["bin"]})
+    parts = [b for b in every if b not in remote]
     sizes = {b: os.path.getsize(os.path.join(out, b)) for b in parts}
+    remote_bytes = sum(e["bytes"] for e in manifest["cases"] if any(b in remote for b in e["bin"]))
     page = sum(os.path.getsize(os.path.join(out, f)) for f in ("index.html", "manifest.json", "progress.json"))
-    total = sum(sizes.values()) + page
+    total = sum(sizes.values()) + page + remote_bytes
     batches, current, used = [], [], 0
     for b in sorted(parts, key=lambda b: -sizes[b]):
         if current and used + sizes[b] > BATCH_LIMIT:
@@ -123,7 +137,8 @@ def main():
     publish = {
         "file_path": os.path.join(out, "index.html"),
         "batches": [{p: os.path.join(out, p) for p in batch} for batch in batches],
-        "files": parts + ["manifest.json", "progress.json"],
+        "files": every + ["manifest.json", "progress.json"],
+        "kept_on_server": sorted(remote),
         "total_bytes": total,
     }
     json.dump(publish, open(os.path.join(out, "publish.json"), "w"), indent=1)

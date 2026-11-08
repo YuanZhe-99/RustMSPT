@@ -52,11 +52,13 @@ built, then deleted).
 python3 data/fixtures/meshgen/acceptance/atlas_rebuild.py data/output/atlas_next \
     --exact data/output/<exact run>/gated \
     --approx data/output/<approximate run>/gated \
-    --carry data/output/atlas
+    --carry data/output/atlas --keep-remote
 ```
 
 `--carry` keeps every case this rebuild does not produce (the reference datasets, the resolution
-ladder, the envelope runs) with its old parts; drop it to publish only the two matrices. `--extra
+ladder, the envelope runs) with its old parts; drop it to publish only the two matrices. `--keep-remote` also keeps a carried case whose parts are
+no longer on disk (its parts stay on the server, are counted toward the limit and are listed in
+`publish.json["files"]`, so they are not nulled; `publish.json["kept_on_server"]` names them). `--extra
 SUFFIX=WORK` adds any further run under a suffix. The script writes `publish.json`, refuses to
 finish over the 256 MiB per-version limit, and points byte-identical cases at one set of parts.
 
