@@ -537,12 +537,13 @@ impl Mesh {
             && self.weld > 0.0
             && d.dot(d).sqrt() <= 10.0 * self.weld
             && self.curve_ids[u as usize].is_empty()
-            && !self.node_tets[u as usize].iter().any(|t| {
-                self.alive[*t as usize]
-                    && self.tets[*t as usize].iter().any(|w| {
-                        !self.curve_ids[*w as usize].is_empty() && self.surfaces[*w as usize].len() >= 2
-                    })
-            })
+            && (self.surfaces[u as usize].is_subset(&self.surfaces[v as usize])
+                || !self.node_tets[u as usize].iter().any(|t| {
+                    self.alive[*t as usize]
+                        && self.tets[*t as usize].iter().any(|w| {
+                            !self.curve_ids[*w as usize].is_empty() && self.surfaces[*w as usize].len() >= 2
+                        })
+                }))
         {
             return true;
         }
