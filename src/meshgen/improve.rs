@@ -574,17 +574,6 @@ impl Mesh {
                 let l = d.dot(d).sqrt();
                 l > 0.0 && d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l <= self.tol.max(10.0 * self.weld)
             };
-        // Any curve collapse: a curve neighbour w of u that already shares a curve edge with v would
-        // see (u, w) remapped onto it and the curve cell written twice (p1, `[V1]`).
-        if !self.curve_ids[u as usize].is_empty()
-            && self.curve_edges.keys().filter(|e| e.contains(&u)).any(|e| {
-                let w = if e[0] == u { e[1] } else { e[0] };
-                w != v && self.curve_edges.contains_key(&if v < w { [v, w] } else { [w, v] })
-            })
-        {
-            self.refused(227);
-            return false;
-        }
         let (su, sv) = (&self.surfaces[u as usize], &self.surfaces[v as usize]);
         if !su.is_subset(sv) || (!chain && !self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize])) {
             { self.refused(226); return false; }
@@ -2528,8 +2517,19 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
     for (i, c) in face_cell.iter().enumerate() {
         replaced[*c] = Some(mesh.face_alive[i].then(|| mesh.faces[i].to_vec()));
     }
+    // A collapse can map one curve edge onto another that already exists (a sub-weld curve
+    // triangle on p1); the second copy is dropped, or the cell would be written twice (`[V1]`).
+    let mut seen: BTreeSet<Vec<u32>> = BTreeSet::new();
     for (i, c) in curve_cell.iter().enumerate() {
-        replaced[*c] = Some((mesh.curves[i].len() >= 2).then(|| mesh.curves[i].clone()));
+        let poly = &mesh.curves[i];
+        let keep = poly.len() >= 2 && {
+            let mut key = poly.clone();
+            if key.first() > key.last() {
+                key.reverse();
+            }
+            seen.insert(key)
+        };
+        replaced[*c] = Some(keep.then(|| poly.clone()));
     }
     for c in 0..cells {
         if doc.types[c] == VTK_TETRA {
