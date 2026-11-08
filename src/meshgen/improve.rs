@@ -656,7 +656,31 @@ impl Mesh {
     // when it may not move at all (a curve node, a node on a curved surface).
     fn constraint_planes(&self, u: u32) -> Option<(Vec<Vec3>, Option<u32>)> {
         if !self.curve_ids[u as usize].is_empty() {
-            return None;
+            // A node on a straight curve (exactly two curve edges, collinear within `tol`) may
+            // slide along it: the two planes perpendicular to the curve's direction leave only
+            // that direction free, and a straight crease lies in both of its faces' planes, so no
+            // surface moves (a16's cube edges near a corner kept AR 11 tets otherwise).
+            let ends: Vec<u32> = self
+                .curve_edges
+                .keys()
+                .filter(|e| e.contains(&u))
+                .map(|e| if e[0] == u { e[1] } else { e[0] })
+                .collect();
+            if ends.len() != 2 {
+                return None;
+            }
+            let (a, b, p) = (self.points[ends[0] as usize], self.points[ends[1] as usize], self.points[u as usize]);
+            let d = b.sub(a);
+            let l = d.dot(d).sqrt();
+            if l <= 0.0 || d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l > self.tol {
+                return None;
+            }
+            let t = d.scale(1.0 / l);
+            let seed = if t.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+            let n1 = t.cross(seed);
+            let n1 = n1.scale(1.0 / n1.dot(n1).sqrt());
+            let n2 = t.cross(n1);
+            return Some((vec![n1, n2], None));
         }
         let mut normals: Vec<Vec3> = Vec::new();
         let mut smooth: Option<u32> = None;
@@ -802,6 +826,8 @@ impl Mesh {
         // Interior nodes only: a node on a surface, crease, curve or box plane keeps the mean step
         // alone, so no surface triangulation changes through this search (the first version let
         // it reach surface nodes and moved P3 by 1e-6 both ways on several cases).
+        // (Extending this search to plane-held surface nodes was measured on 2026-11-07: exact
+        // AR>10 46,839 -> 47,889, a1 324 -> 510 - kept off.)
         if smooth.is_none() && !interface_tet && self.surfaces[u as usize].is_empty() {
             let mut at = best.map(|(_, q)| q).unwrap_or(origin);
             let mut value = best.map(|(w, _)| w).unwrap_or(before);
