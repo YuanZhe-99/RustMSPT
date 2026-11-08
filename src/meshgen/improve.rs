@@ -516,6 +516,44 @@ impl Mesh {
         self.face_within_by(s, f, self.approx.as_ref().map_or(0.0, |a| a.tol))
     }
 
+    // AI-FUNC-SUMMARY: The largest distance from the input of surface `s` over a face's samples (corners, edge midpoints, centroid), searched within the approximate tolerance; returns Some(distance), or None when a sample has no input within the tolerance or there is no approximate mode; side effects: none.
+    fn face_deviation(&self, s: u32, f: [Vec3; 3]) -> Option<f64> {
+        let approx = self.approx.as_ref()?;
+        let input = approx.by_surface.get(&s)?;
+        let samples = [
+            f[0],
+            f[1],
+            f[2],
+            f[0].add(f[1]).scale(0.5),
+            f[1].add(f[2]).scale(0.5),
+            f[2].add(f[0]).scale(0.5),
+            f[0].add(f[1]).add(f[2]).scale(1.0 / 3.0),
+        ];
+        let mut worst = 0.0f64;
+        for q in samples {
+            worst = worst.max(input.nearest(q, approx.tol)?.1);
+        }
+        Some(worst)
+    }
+
+    // AI-FUNC-SUMMARY: Whether moving u onto v moves each tagged face u drags (those not containing v) at most eps further from the input than it already is - the guard of the approximate 2 eps merge and curve-end collapse; returns bool; side effects: none.
+    fn drag_within_eps(&self, u: u32, v: u32) -> bool {
+        let eps = 10.0 * self.weld;
+        self.node_faces[u as usize].iter().all(|f| {
+            let f = *f as usize;
+            if !self.face_alive[f] || self.faces[f].contains(&v) {
+                return true;
+            }
+            let s = self.face_surface[f];
+            let old = self.faces[f].map(|x| self.points[x as usize]);
+            let new = self.faces[f].map(|x| if x == u { self.points[v as usize] } else { self.points[x as usize] });
+            match (self.face_deviation(s, old), self.face_deviation(s, new)) {
+                (Some(a), Some(b)) => b <= a + eps,
+                _ => false,
+            }
+        })
+    }
+
     // AI-FUNC-SUMMARY: `face_within` at an explicit distance bound; returns bool; side effects: none.
     fn face_within_by(&self, s: u32, f: [Vec3; 3], bound: f64) -> bool {
         let Some(approx) = &self.approx else { return false };
@@ -577,15 +615,7 @@ impl Mesh {
         // merge moved a8's boundary 0.5 % off the input).
         let dist = d.dot(d).sqrt();
         let near = dist <= 10.0 * self.weld
-            || (dist <= 20.0 * self.weld
-                && self.node_faces[u as usize].iter().all(|f| {
-                    let f = *f as usize;
-                    if !self.face_alive[f] || self.faces[f].contains(&v) {
-                        return true;
-                    }
-                    let g = self.faces[f].map(|x| if x == u { self.points[v as usize] } else { self.points[x as usize] });
-                    self.face_within_by(self.face_surface[f], g, 10.0 * self.weld)
-                }));
+            || (dist <= 20.0 * self.weld && self.drag_within_eps(u, v));
         if self.approx.is_some()
             && self.weld > 0.0
             && near
@@ -701,16 +731,7 @@ impl Mesh {
                 let dist = d.dot(d).sqrt();
                 // Approximate mode: up to 2 eps where every tagged face u drags stays within eps of
                 // the input (a12: a 2.4e-4 stub of the box-clip curve held AR 349).
-                let guarded = self.approx.is_some()
-                    && dist <= 20.0 * self.weld
-                    && self.node_faces[u as usize].iter().all(|f| {
-                        let f = *f as usize;
-                        if !self.face_alive[f] || self.faces[f].contains(&v) {
-                            return true;
-                        }
-                        let g = self.faces[f].map(|x| if x == u { self.points[v as usize] } else { self.points[x as usize] });
-                        self.face_within_by(self.face_surface[f], g, 10.0 * self.weld)
-                    });
+                let guarded = self.approx.is_some() && dist <= 20.0 * self.weld && self.drag_within_eps(u, v);
                 if dist <= 10.0 * self.weld || guarded {
                     continue;
                 }
@@ -1635,7 +1656,6 @@ impl Mesh {
             self.refused(1406);
             return false;
         };
-        let m = cycle.len();
         // Side one: cycle[0..=id] with tets 0..id; side two: cycle[id..] + c with tets id..m.
         let sides: [(Vec<u32>, Vec<u32>); 2] = [
             (cycle[..=id].to_vec(), cycle_tets[..id].to_vec()),
