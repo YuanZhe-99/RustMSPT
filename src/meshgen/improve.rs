@@ -191,6 +191,12 @@ struct Mesh {
     /// touches, so `bad_list` recomputes only what changed and returns what a full scan would.
     quality: Vec<(f64, bool)>,
     fresh: Vec<bool>,
+    /// Per node: the document node whose per-point row it takes (itself, or for a node an edge
+    /// split added, the endpoint it was split from).
+    point_source: Vec<usize>,
+    /// Per tagged face: the index of the document face it descends from (itself, or the face an
+    /// edge split cut), `usize::MAX` for a virtual face - which is never written back.
+    face_origin: Vec<usize>,
 }
 
 const BOX_BASE: u32 = u32::MAX - 16;
@@ -1670,6 +1676,120 @@ impl Mesh {
         true
     }
 
+    // AI-FUNC-SUMMARY:
+    // Purpose: split edge (a, b) at its midpoint: every tet around it becomes two, every tagged face
+    //   on it becomes two, and the new node lies on the mesh's own faces, so no geometry moves.
+    // Inputs: the edge.
+    // Returns: true when applied.
+    // Side effects: adds a node (per-point row copied from an endpoint), tets and face records.
+    // Notes: refused on a curve edge, or unless the worst AR over the ring strictly falls with
+    //   every new tet positive by the `oriented` margin. a7a: the last tet over the plate gap has a
+    //   0.064 lateral edge across a 0.006 gap; no flip or node move can bring it under 10, one
+    //   midpoint does. Not a refinement pass: only an edge of a tet still bad after everything else.
+    fn try_split_edge(&mut self, a: u32, b: u32) -> bool {
+        let key = if a < b { [a, b] } else { [b, a] };
+        if self.curve_edges.contains_key(&key) {
+            self.refused(1601);
+            return false;
+        }
+        let ring = self.tets_with(&[a, b]);
+        if ring.is_empty() {
+            return false;
+        }
+        let m = self.points[a as usize].add(self.points[b as usize]).scale(0.5);
+        let before = ring.iter().map(|t| aspect_ratio(self.tet_points(self.tets[*t as usize]))).fold(0.0f64, f64::max);
+        let id = self.points.len() as u32;
+        let mut plans: Vec<(u32, [u32; 4], [u32; 4])> = Vec::new();
+        let mut after = 0.0f64;
+        for t in &ring {
+            let tet = self.tets[*t as usize];
+            let one = tet.map(|x| if x == b { id } else { x });
+            let two = tet.map(|x| if x == a { id } else { x });
+            for half in [one, two] {
+                let p = half.map(|x| if x == id { m } else { self.points[x as usize] });
+                let mut longest = 0.0f64;
+                for i in 0..4 {
+                    for j in (i + 1)..4 {
+                        let d = p[j].sub(p[i]);
+                        longest = longest.max(d.dot(d));
+                    }
+                }
+                if orient3d(p[0], p[1], p[2], p[3]) <= longest * self.tol {
+                    self.refused(1602);
+                    return false;
+                }
+                after = after.max(aspect_ratio(p));
+            }
+            plans.push((*t, one, two));
+        }
+        let gate = ImproveOptions::default();
+        let bad_before = ring.iter().filter(|t| self.bad(self.tets[**t as usize], &gate)).count();
+        let bad_after = plans
+            .iter()
+            .flat_map(|(_, one, two)| [*one, *two])
+            .filter(|h| {
+                let p = h.map(|x| if x == id { m } else { self.points[x as usize] });
+                aspect_ratio(p) >= gate.ar_target || min_dihedral_deg(p) < gate.min_dihedral_deg
+            })
+            .count();
+        if after >= before || bad_after >= bad_before {
+            self.refused(1603);
+            return false;
+        }
+        // The new node: on every surface whose tagged face contains the edge, and on every box
+        // plane both endpoints share.
+        let records: Vec<usize> = self.node_faces[a as usize]
+            .iter()
+            .map(|f| *f as usize)
+            .filter(|f| self.face_alive[*f] && self.faces[*f].contains(&b))
+            .collect();
+        let mut surfaces: BTreeSet<u32> = records.iter().map(|f| self.face_surface[*f]).collect();
+        for s in self.surfaces[a as usize].intersection(&self.surfaces[b as usize]) {
+            if *s >= BOX_BASE {
+                surfaces.insert(*s);
+            }
+        }
+        let source = if self.surfaces[a as usize].len() <= self.surfaces[b as usize].len() { a } else { b };
+        self.points.push(m);
+        self.node_tets.push(Vec::new());
+        self.node_faces.push(Vec::new());
+        self.surfaces.push(surfaces);
+        self.curve_ids.push(BTreeSet::new());
+        self.dirty.push(false);
+        self.point_source.push(self.point_source[source as usize]);
+        for (t, one, two) in plans {
+            self.apply_replace(&[t], vec![one, two]);
+        }
+        for f in records {
+            let old = self.faces[f];
+            let one = old.map(|x| if x == b { id } else { x });
+            let two = old.map(|x| if x == a { id } else { x });
+            self.face_index.remove(&sorted3(old));
+            for x in old {
+                self.node_faces[x as usize].retain(|y| *y != f as u32);
+            }
+            self.faces[f] = one;
+            self.face_index.insert(sorted3(one), f);
+            for x in one {
+                self.node_faces[x as usize].push(f as u32);
+            }
+            let g = self.faces.len();
+            self.faces.push(two);
+            self.face_alive.push(true);
+            self.face_surface.push(self.face_surface[f]);
+            self.face_origin.push(self.face_origin[f]);
+            self.face_index.insert(sorted3(two), g);
+            for x in two {
+                self.node_faces[x as usize].push(g as u32);
+            }
+            for x in old {
+                self.mark(x);
+            }
+        }
+        self.mark(id);
+        true
+    }
+
     // 2-3: an untagged interior face shared by two tets of one material becomes three tets
     // around the segment joining the two apexes.
     fn try_flip23(&mut self, f: [u32; 3]) -> bool {
@@ -2106,6 +2226,8 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
         approx: None,
         quality: Vec::new(),
         fresh: Vec::new(),
+        point_source: (0..n).collect(),
+        face_origin: Vec::new(),
     };
     let mut tet_cell: Vec<usize> = Vec::new();
     let mut face_cell: Vec<usize> = Vec::new();
@@ -2149,6 +2271,7 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 mesh.faces.push(f);
                 mesh.face_alive.push(true);
                 mesh.face_surface.push(s);
+                mesh.face_origin.push(index);
                 face_cell.push(c);
             }
             VTK_LINE | VTK_POLY_LINE => {
@@ -2207,6 +2330,7 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
             mesh.faces.push(face);
             mesh.face_alive.push(true);
             mesh.face_surface.push(s);
+            mesh.face_origin.push(usize::MAX);
         }
     }
     lap("untagged-boundaries");
@@ -2530,6 +2654,27 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 }
             }
         }
+        // Last resort for what is still bad: split its longest edge at the midpoint.
+        for (_, t) in mesh.bad_list(opts) {
+            if !mesh.alive[t as usize] {
+                continue;
+            }
+            let tet = mesh.tets[t as usize];
+            let mut edges: Vec<(f64, u32, u32)> = Vec::new();
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    let d = mesh.points[tet[i] as usize].sub(mesh.points[tet[j] as usize]);
+                    edges.push((d.dot(d), tet[i], tet[j]));
+                }
+            }
+            edges.sort_by(|p, q| q.0.total_cmp(&p.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
+            for (_, x, y) in edges.iter().take(3) {
+                if mesh.try_split_edge(*x, *y) {
+                    removed += 1;
+                    break;
+                }
+            }
+        }
         if removed + final_collapses == removed_before {
             break;
         }
@@ -2595,13 +2740,20 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
         };
         entries.push((nodes, doc.types[c], c));
     }
-    let mut used = vec![false; doc.points.len()];
+    // Faces an edge split cut off a document face: written after the document's cells, each
+    // taking its per-cell row and face-tag row from the face it came from.
+    for i in face_cell.len()..mesh.faces.len() {
+        if mesh.face_alive[i] && mesh.face_origin[i] < face_cell.len() {
+            entries.push((mesh.faces[i].to_vec(), VTK_TRIANGLE, face_cell[mesh.face_origin[i]]));
+        }
+    }
+    let mut used = vec![false; mesh.points.len()];
     for (cell, _, _) in &entries {
         for x in cell {
             used[*x as usize] = true;
         }
     }
-    let mut remap = vec![u32::MAX; doc.points.len()];
+    let mut remap = vec![u32::MAX; mesh.points.len()];
     let mut points = Vec::new();
     for (i, u) in used.iter().enumerate() {
         if *u {
@@ -2609,7 +2761,7 @@ fn rebuild(doc: &mut VtuDoc, mesh: &Mesh, tet_cell: &[usize], face_cell: &[usize
             points.push(mesh.points[i]);
         }
     }
-    let kept_points: Vec<usize> = (0..used.len()).filter(|i| used[*i]).collect();
+    let kept_points: Vec<usize> = (0..used.len()).filter(|i| used[*i]).map(|i| mesh.point_source[i]).collect();
     let kept_cells: Vec<usize> = entries.iter().map(|e| e.2).collect();
     let mut connectivity = Vec::new();
     let mut offsets = Vec::new();
