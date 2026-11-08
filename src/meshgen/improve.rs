@@ -1961,7 +1961,10 @@ impl Mesh {
     //   face it drags within eps of where it was (`drag_within_eps` from v's side); the collapse runs
     //   every usual check.
     fn try_midpoint_collapse(&mut self, u: u32, v: u32) -> bool {
-        if self.approx.is_none() {
+        // Exact mode: interior edges only (neither end on a surface or curve), so no geometry moves.
+        if self.approx.is_none()
+            && (!self.surfaces[u as usize].is_empty() || !self.surfaces[v as usize].is_empty() || !self.curve_ids[u as usize].is_empty() || !self.curve_ids[v as usize].is_empty())
+        {
             return false;
         }
         // The midpoint must keep v's own constraints: u on every surface and curve v is on (so a
@@ -2004,7 +2007,7 @@ impl Mesh {
             }
         }
         let eps = 10.0 * self.weld;
-        for f in self.node_faces[v as usize].clone() {
+        for f in if self.approx.is_some() { self.node_faces[v as usize].clone() } else { Vec::new() } {
             let f = f as usize;
             if !self.face_alive[f] {
                 continue;
