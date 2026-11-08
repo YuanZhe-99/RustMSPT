@@ -2839,7 +2839,7 @@ pub fn improve_doc_with(doc: &mut VtuDoc, opts: &ImproveOptions, approximate: Op
                 }
             }
             edges.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
-            for (_, x, y) in edges.iter().take(3).copied() {
+            for (_, x, y) in edges.iter().copied() {
                 if mesh.try_midpoint_collapse(x, y) || mesh.try_midpoint_collapse(y, x) {
                     final_collapses += 1;
                     break;
