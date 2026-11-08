@@ -599,6 +599,24 @@ impl Mesh {
                 let l = d.dot(d).sqrt();
                 l > 0.0 && d.cross(p.sub(a)).dot(d.cross(p.sub(a))).sqrt() / l <= self.tol.max(10.0 * self.weld)
             };
+        // Approximate mode: two curve pieces that stop short of each other (a3's sphere-cube
+        // intersection curve: pieces 16 and 22 end 2.35e-4 apart, joined by a mesh edge that is
+        // no curve edge) - u and v each the single-edge end of a different curve, within the
+        // tolerance. Joining u onto v closes the gap; v takes u's curve.
+        let join = self.approx.as_ref().is_some_and(|approx| {
+            let ends = |x: u32| self.curve_edges.iter().filter(|(e, _)| e.contains(&x)).map(|(_, c)| *c).collect::<Vec<i32>>();
+            let (eu, ev) = (ends(u), ends(v));
+            let d = self.points[u as usize].sub(self.points[v as usize]);
+            // Intersection curves only (u on two or more surfaces): joining one body's own sharp
+            // edges left a7b_r a misattributed cell.
+            self.surfaces[u as usize].len() >= 2
+                && eu.len() == 1
+                && ev.len() == 1
+                && eu[0] != ev[0]
+                && !self.curve_edges.contains_key(&if u < v { [u, v] } else { [v, u] })
+                && d.dot(d).sqrt() <= approx.tol
+        });
+        let chain = chain || join;
         let (su, sv) = (&self.surfaces[u as usize], &self.surfaces[v as usize]);
         if !su.is_subset(sv) || (!chain && !self.curve_ids[u as usize].is_subset(&self.curve_ids[v as usize])) {
             { self.refused(226); return false; }
