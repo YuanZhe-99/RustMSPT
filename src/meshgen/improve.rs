@@ -698,7 +698,20 @@ impl Mesh {
             // the collapse shortens the curve by less than eps (a9: 4.2e-5 against 1.7e-4).
             if neighbours.len() == 1 && neighbours[0] == v {
                 let d = self.points[u as usize].sub(self.points[v as usize]);
-                if d.dot(d).sqrt() <= 10.0 * self.weld {
+                let dist = d.dot(d).sqrt();
+                // Approximate mode: up to 2 eps where every tagged face u drags stays within eps of
+                // the input (a12: a 2.4e-4 stub of the box-clip curve held AR 349).
+                let guarded = self.approx.is_some()
+                    && dist <= 20.0 * self.weld
+                    && self.node_faces[u as usize].iter().all(|f| {
+                        let f = *f as usize;
+                        if !self.face_alive[f] || self.faces[f].contains(&v) {
+                            return true;
+                        }
+                        let g = self.faces[f].map(|x| if x == u { self.points[v as usize] } else { self.points[x as usize] });
+                        self.face_within_by(self.face_surface[f], g, 10.0 * self.weld)
+                    });
+                if dist <= 10.0 * self.weld || guarded {
                     continue;
                 }
             }
