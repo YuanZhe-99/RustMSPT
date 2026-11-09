@@ -7,7 +7,16 @@ use serde::Deserialize;
 //   Outputs `points.npy`, `tets.npy` (int64), `density.npy` (int64) and `report.json` under `output_dir`.
 //   Optional `min_dihedral` (degrees) and `min_height` (length) make a cell bad below them as well as over `limit`;
 //   optional `region` (k) cell indices, grown by `rings` rings of node neighbours, is the only part the repair may change;
-//   `no_worse` (default false) takes a node move only when the worst score round the node does not rise.
+//   `no_worse` (default false) takes a node move only when the worst score round the node does not rise;
+//   `collapse` (default false) also collapses edges, a node on a wall or the outer surface only along it and within `collapse_tol`
+//   (default 0: such nodes are not collapsed) of the surface left;
+//   `split` (default false) first splits the region's edges longer than `split_ratio` (default 1.5) times `size` (n) f64, the edge length
+//   wanted at each node (an edge takes the smaller of its two; inf or 0: never split there); the output then has the added nodes after the given ones.
+//   `mode` "flip" (default) or "smooth": the smooth-first local repair (geometry::tet_smooth; limit, min_dihedral, min_height, region, rings,
+//   fixed and `surface_tol` (default 0.005) apply; padding, layer, collapse and split do not); smooth only: `domain` (m) per-cell labels that
+//   define the feature surfaces (default density), `surface_collapse` (default false) surface collapses and surface edge swaps,
+//   `region_only` (default false: region plus every bad cell), `coarsen_beta` (> 0: coarsen edges under beta x the target size first,
+//   the Merge cleanup) and `coarsen_gamma` (default 1.6, longest new edge over the target).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TetRepairParams {
     pub points: String,
@@ -41,6 +50,50 @@ pub struct TetRepairParams {
     pub rings: usize,
     #[serde(default)]
     pub no_worse: bool,
+    #[serde(default)]
+    pub collapse: bool,
+    #[serde(default)]
+    pub collapse_tol: f64,
+    #[serde(default)]
+    pub split: bool,
+    #[serde(default)]
+    pub size: Option<String>,
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f64,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default = "default_surface_tol")]
+    pub surface_tol: f64,
+    #[serde(default)]
+    pub surface_collapse: bool,
+    #[serde(default)]
+    pub region_only: bool,
+    #[serde(default)]
+    pub coarsen_beta: f64,
+    #[serde(default = "default_coarsen_gamma")]
+    pub coarsen_gamma: f64,
+}
+
+// AI-FUNC-SUMMARY: Default longest new edge over the target size in smooth-mode coarsening; returns 1.6; side effects: none.
+fn default_coarsen_gamma() -> f64 {
+    1.6
+}
+
+// AI-FUNC-SUMMARY: Default repair mode; returns "flip"; side effects: none.
+fn default_mode() -> String {
+    "flip".into()
+}
+
+// AI-FUNC-SUMMARY: Default smooth-mode surface tolerance; returns 0.005; side effects: none.
+fn default_surface_tol() -> f64 {
+    0.005
+}
+
+// AI-FUNC-SUMMARY: Default ratio over the wanted size at which an edge is split; returns 1.5; side effects: none.
+fn default_split_ratio() -> f64 {
+    1.5
 }
 
 // AI-FUNC-SUMMARY: Default number of node-neighbour rings a region grows by; returns 1; side effects: none.

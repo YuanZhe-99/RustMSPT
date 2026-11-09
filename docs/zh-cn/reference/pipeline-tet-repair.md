@@ -7,21 +7,23 @@
 | 条目 | 源码 | 摘要 |
 |---|---|---|
 | `FLAT` | `src/geometry/tet_repair.rs:7` | `1e-30`：体积不超过它的单元长宽比为无穷大。 |
-| `RepairParams` | `src/geometry/tet_repair.rs:13` | limit、sweeps、wall_tol、padding、joint_tol、seed。 |
+| `RepairParams` | `src/geometry/tet_repair.rs:13` | limit、sweeps、wall_tol、padding、joint_tol、seed、min_dihedral、min_height、region、rings、no_worse、collapse、collapse_tol、split、size、split_ratio。 |
+| `Split` | `src/geometry/tet_repair.rs` | 一次棱分裂：棱的两个节点、新加的节点、棱长和该处希望的长度。 |
+| `Collapse` | `src/geometry/tet_repair.rs` | 一次棱塌缩：去掉的节点、保留的节点、是否在表面上、位置、前后最差得分。 |
 | `Flip` | `src/geometry/tet_repair.rs:24` | 一次翻转：类型、位置、前后最差长宽比。 |
 | `Moved` | `src/geometry/tet_repair.rs:32` | 一次节点移动：节点、是否沿壁或沿层、距离、前（`None` 为翻转）后超限量、是否联动修复。 |
 | `ToPadding` | `src/geometry/tet_repair.rs:43` | 划给填充区的扁平单元。 |
-| `RepairReport` | `src/geometry/tet_repair.rs:51` | 修复前坏单元、划给填充区、翻转、移动、之后翻转和超限数、之后最差长宽比。 |
+| `RepairReport` | `src/geometry/tet_repair.rs:51` | 修复前坏单元、划给填充区、分裂、翻转、塌缩、移动、之后翻转和超限数、之后最差长宽比。 |
 | `Repaired` | `src/geometry/tet_repair.rs:62` | 节点、存活单元、材料号、报告。 |
 | `aspect_ratio` | `src/geometry/tet_repair.rs:95` | 单个单元的 YAFEQ 长宽比和有向体积。 |
 | `nelder_mead` | `src/geometry/tet_repair.rs:136` | scipy 的非自适应 Nelder-Mead。 |
-| `repair` | `src/geometry/tet_repair.rs:692` | 整套规则：填充区、翻转与移动、联动修复。 |
+| `repair` | `src/geometry/tet_repair.rs` | 整套规则：填充区、翻转、塌缩与移动、联动修复。 |
 | `TetRepairParams` | `src/config/tet_repair.rs:9` | YAML 中的 `tet_repair` 块。 |
 | `TetRepairConfig` | `src/config/tet_repair.rs:45` | 整个文档。 |
 | `min_dihedral` | `src/geometry/tet_repair.rs` | 单个单元的最小二面角（度）。 |
 | `min_height` | `src/geometry/tet_repair.rs` | 单个单元的最小高度（三倍体积除以最大面）。 |
 | `cell_score` | `src/geometry/tet_repair.rs` | 得分：长宽比，违反二面角或高度阈值时提高。 |
-| `METHOD_VERSION` | `src/pipeline/tet_repair.rs:9` | `tet-repair-v2`，写入每份报告。 |
+| `METHOD_VERSION` | `src/pipeline/tet_repair.rs:9` | `tet-repair-v4`，写入每份报告。 |
 | `TetRepairPipeline` | `src/pipeline/tet_repair.rs:11` | 该子命令的流水线。 |
 | `TetRepairPipeline::run` | `src/pipeline/tet_repair.rs:22` | 读取、修复、写出网格和报告。 |
 
@@ -60,3 +62,12 @@
 - `RepairReport` 增加 `dihedral_min_after`、`height_min_after`；`over_limit_after` 统计得分超过 `limit` 的单元。
 - `repair` 对区域外单元编号越界报 `InvalidConfig`；给出 `region` 时只在区域（扩 `rings` 圈）内修复。
 - 管线配置增加 `min_dihedral`、`min_height`、`region`（单元编号 `.npy`）、`rings`（默认 1）、`no_worse`（默认 false），报告的 `params` 中写出这些值。
+- v3：`RepairParams` 增加 `collapse`、`collapse_tol`；`RepairReport` 增加 `collapses`（`Collapse` 列表）；`repair` 在翻转之后做棱塌缩（见算法页第 4 步）。不开 `collapse` 时与 v2 相同。
+- v4：`RepairParams` 增加 `split`、`size`、`split_ratio`；`RepairReport` 增加 `splits`（`Split` 列表）；`repair` 在所有翻转之前先做棱分裂（最长棱二分，见算法页“棱分裂”），新节点接在 `points` 末尾；管线配置增加 `split`（默认 false）、`size`（每节点希望棱长的 `.npy`）、`split_ratio`（默认 1.5）。不开 `split` 时与 v3 相同。
+
+### `run_smooth(c, started, pts, cells, dens, pinned, region) -> Result<()>`
+- **用途：** `mode: smooth`：运行 `geometry::tet_smooth::repair_smooth`，写出网格和记录。
+- **参数：** 配置块（`limit`、`min_dihedral`、`min_height`、`rings`、`surface_tol`（0.005）、`surface_collapse`（false）、`region_only`（false）、`domain`（每单元标签 `.npy`）、`coarsen_beta`（0）、`coarsen_gamma`（1.6）、`cpu_max`）、开始时间、节点、单元、密度、固定标记、可选 region。
+- **返回：** `Ok`，或数组不可读、I/O 失败时的错误。
+- **副作用：** 在 `output_dir` 下写 `points.npy`、`tets.npy`、`density.npy`、`domain.npy`、`kept_rows.npy`、`removed_rows.npy`、`node_moved.npy`、`new_patch.npy`、`removed_patch.npy` 和 `report.json`（`method_version` 为 `tet-repair-smooth-v1`）；进度打印到 stderr，并打印一行摘要。
+- **说明：** 各函数见 [`geometry-tet-smooth.md`](geometry-tet-smooth.md)。

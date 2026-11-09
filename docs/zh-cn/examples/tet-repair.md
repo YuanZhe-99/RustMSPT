@@ -89,3 +89,34 @@ cargo build --release
 ```
 
 报告的 `params` 会写出这些值，`repair` 块给出修复后的最小二面角和最小高度（`dihedral_min_after`、`height_min_after`）。
+
+> 以上为 `tet-repair-v2` 时抓取的输出。v3 起摘要行还会报告棱塌缩次数（`..., 13 flips, 0 collapses, 6 nodes moved; ...`），报告里多一个 `collapses` 列表，`method_version` 为 `tet-repair-v3`；不开 `collapse` 时修复本身不变。v4 起摘要行还报告棱分裂次数（`..., 0 splits, 13 flips, ...`），报告里多一个 `splits` 列表，`method_version` 为 `tet-repair-v4`；不开 `split` 时其余不变。
+
+## 先光顺模式
+
+```yaml
+tet_repair:
+  mode: smooth
+  points: repair/points.npy
+  tets: repair/tets.npy
+  density: repair/density.npy
+  fixed: repair/fixed.npy
+  region: repair/region.npy      # 坏单元
+  output_dir: repair/repaired
+  limit: 5.0
+  min_dihedral: 10.0
+  min_height: 0.02
+  rings: 2
+  surface_tol: 0.005
+```
+
+Cohesive-Layer 倾斜 5 % 交接（477,302 个单元，2,274 个坏单元）：
+
+```
+[tet-repair smooth] 477302 cells, 2274 bad, 213 clusters -> 39 regions (largest 971 bad / 29498 cells)
+  region 0: cluster 971 patch 29498 -> 29499 cells; bad 971 -> smooth 60 -> ops(18) 0  worst 0.988  [13.6 s]
+  ...
+[tet-repair smooth] 477309 cells: 2274 bad before, 0 after (0 inverted), worst 0.999; 182 removed, 189 new, 3521 nodes moved; 31.92 s
+```
+
+Merge 清理另加 `domain`（Al 1000，颗粒 k 为 2000 + k）、`region_only: true`、`surface_collapse: true` 和 `coarsen_beta: 0.7`。

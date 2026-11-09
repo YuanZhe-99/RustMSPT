@@ -158,3 +158,5 @@ This list is a starting point, not exhaustive — the translator should extend i
 The aggregate, contact-growth, checkpoint/memory, free-space guidance and placement updates are mirrored in `zh-cn/` (algorithms/aggregate-placement.md, free-space-guided-placement.md, placement-checkpoints-and-memory.md, void-aware-placement.md; examples/pack-aggregates.md, pack-placement.md; reference/config.md, function-index.md, pipeline-aggregates.md, pipeline-placement.md, pipeline-placement-state.md). No translation is pending.
 
 The `state-map` pages are mirrored in `zh-cn/` (algorithms/state-map-location.md, examples/state-map.md, reference/pipeline-state-map.md). **Pending translation:** the per-function entries of `reference/pipeline-state-map.md`; the Chinese page carries the index and points to the English entries.
+
+The `tet-repair` smooth mode (`algorithms/tet-repair.md` section, `examples/tet-repair.md` section, `reference/pipeline-tet-repair.md` entry) is mirrored in `zh-cn/`. **Pending translation:** the per-function entries and index summaries of `reference/geometry-tet-smooth.md`; the Chinese page carries the index and points to the English entries.

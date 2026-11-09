@@ -94,3 +94,35 @@ shown, the build identity cut short):
   "workers": 8
 }
 ```
+
+> Captured with `tet-repair-v2`. Since v3 the summary line also counts edge collapses (`..., 13 flips, 0 collapses, 6 nodes moved; ...`), the report carries a `collapses` list, and `method_version` is `tet-repair-v3`; without `collapse` the repair itself is unchanged. Since v4 it also counts edge splits (`..., 0 bad before, 0 splits, 13 flips, ...`), the report carries a `splits` list and `method_version` is `tet-repair-v4`; without `split` nothing else changes.
+
+## Smooth mode
+
+```yaml
+tet_repair:
+  mode: smooth
+  points: repair/points.npy
+  tets: repair/tets.npy
+  density: repair/density.npy
+  fixed: repair/fixed.npy
+  region: repair/region.npy      # the bad cells
+  output_dir: repair/repaired
+  limit: 5.0
+  min_dihedral: 10.0
+  min_height: 0.02
+  rings: 2
+  surface_tol: 0.005
+```
+
+On the Cohesive-Layer tilted 5 % hand-over (477,302 cells, 2,274 bad):
+
+```
+[tet-repair smooth] 477302 cells, 2274 bad, 213 clusters -> 39 regions (largest 971 bad / 29498 cells)
+  region 0: cluster 971 patch 29498 -> 29499 cells; bad 971 -> smooth 60 -> ops(18) 0  worst 0.988  [13.6 s]
+  ...
+[tet-repair smooth] 477309 cells: 2274 bad before, 0 after (0 inverted), worst 0.999; 182 removed, 189 new, 3521 nodes moved; 31.92 s
+```
+
+The Merge cleanup adds `domain` (Al 1000, particle k 2000 + k), `region_only: true`,
+`surface_collapse: true` and `coarsen_beta: 0.7`.

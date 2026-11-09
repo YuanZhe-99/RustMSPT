@@ -8,7 +8,7 @@ pub const FLAT: f64 = 1e-30;
 const JOINT_TRIES: usize = 20000;
 const PENALTY: f64 = 1e6;
 
-// AI-FUNC-SUMMARY: Parameters of one repair: the aspect-ratio limit, flip sweeps, how far a wall or layer node may slide, the padding density, the joint pass's tolerance and seed, the optional smallest dihedral angle (degrees) and smallest height (3 V over the largest face) a cell may have, the optional region (cells, grown by `rings` rings of node neighbours) outside which nothing changes, and whether a node move must also leave the worst score round the node no higher (`no_worse`); carries no behaviour.
+// AI-FUNC-SUMMARY: Parameters of one repair: the aspect-ratio limit, flip sweeps, how far a wall or layer node may slide, the padding density, the joint pass's tolerance and seed, the optional smallest dihedral angle (degrees) and smallest height (3 V over the largest face) a cell may have, the optional region (cells, grown by `rings` rings of node neighbours) outside which nothing changes, whether a node move must also leave the worst score round the node no higher (`no_worse`), whether edges may be collapsed (`collapse`; a node on a wall or the outer surface only along it and within `collapse_tol` of the surface left), and whether edges may be split at their middle before the other passes (`split`, with `size` the wanted edge length at each input node and `split_ratio` how much longer an edge may be); carries no behaviour.
 #[derive(Debug, Clone)]
 pub struct RepairParams {
     pub limit: f64,
@@ -22,10 +22,15 @@ pub struct RepairParams {
     pub region: Option<Vec<u32>>,
     pub rings: usize,
     pub no_worse: bool,
+    pub collapse: bool,
+    pub collapse_tol: f64,
+    pub split: bool,
+    pub size: Option<Vec<f64>>,
+    pub split_ratio: f64,
 }
 
 impl Default for RepairParams {
-    // AI-FUNC-SUMMARY: The defaults of the tet-repair subcommand: limit 10, 20 sweeps, nothing slides, no padding, seed 0, no dihedral or height threshold, the whole mesh; returns RepairParams; side effects: none.
+    // AI-FUNC-SUMMARY: The defaults of the tet-repair subcommand: limit 10, 20 sweeps, nothing slides, no padding, seed 0, no dihedral or height threshold, the whole mesh, no splits (ratio 1.5 when on); returns RepairParams; side effects: none.
     fn default() -> Self {
         RepairParams {
             limit: 10.0,
@@ -39,6 +44,11 @@ impl Default for RepairParams {
             region: None,
             rings: 1,
             no_worse: false,
+            collapse: false,
+            collapse_tol: 0.0,
+            split: false,
+            size: None,
+            split_ratio: 1.5,
         }
     }
 }
@@ -62,6 +72,25 @@ pub struct Moved {
     pub joint: bool,
 }
 
+// AI-FUNC-SUMMARY: One edge collapsed: the node removed, the node it went onto, whether the removed node was on a wall or the outer surface, where it was and the worst score round it before and after; carries no behaviour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Collapse {
+    pub removed: u32,
+    pub onto: u32,
+    pub on_surface: bool,
+    pub at: [f64; 3],
+    pub worst: [f64; 2],
+}
+
+// AI-FUNC-SUMMARY: One edge split: its two nodes, the node added at its middle, how long it was and the length wanted there; carries no behaviour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Split {
+    pub edge: [u32; 2],
+    pub node: u32,
+    pub length: f64,
+    pub wanted: f64,
+}
+
 // AI-FUNC-SUMMARY: A cell given to the padding before the repair (flat, touching the padding): its index, former density and centre; carries no behaviour.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ToPadding {
@@ -70,12 +99,14 @@ pub struct ToPadding {
     pub at: [f64; 3],
 }
 
-// AI-FUNC-SUMMARY: What a repair did and left: the cells bad before, cells given to the padding, flips, nodes moved, and the cells inverted or bad (over the limit, or under a dihedral or height threshold) after, with the worst aspect ratio, the smallest dihedral angle and the smallest height; carries no behaviour.
+// AI-FUNC-SUMMARY: What a repair did and left: the cells bad before, cells given to the padding, edges split, flips, edges collapsed, nodes moved, and the cells inverted or bad (over the limit, or under a dihedral or height threshold) after, with the worst aspect ratio, the smallest dihedral angle and the smallest height; carries no behaviour.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RepairReport {
     pub bad_before: usize,
     pub to_padding: Vec<ToPadding>,
+    pub splits: Vec<Split>,
     pub flips: Vec<Flip>,
+    pub collapses: Vec<Collapse>,
     pub nodes_moved: Vec<Moved>,
     pub inverted_after: usize,
     pub over_limit_after: usize,
@@ -84,7 +115,7 @@ pub struct RepairReport {
     pub height_min_after: f64,
 }
 
-// AI-FUNC-SUMMARY: The repaired mesh: points, cells, densities, and the report; carries no behaviour.
+// AI-FUNC-SUMMARY: The repaired mesh: points (the input ones in order, then the nodes splits added), cells, densities, and the report; carries no behaviour.
 pub struct Repaired {
     pub points: Vec<[f64; 3]>,
     pub tets: Vec<[u32; 4]>,
@@ -314,7 +345,8 @@ struct State<'a> {
     dens: Vec<i64>,
     alive: Vec<bool>,
     by_node: Vec<Vec<u32>>,
-    pinned: &'a [bool],
+    pinned: Vec<bool>,
+    size: Vec<f64>,
     on_layer: HashMap<u32, Vec<[u32; 3]>>,
     lo: [f64; 3],
     hi: [f64; 3],
@@ -322,6 +354,8 @@ struct State<'a> {
     allowed: Option<Vec<bool>>,
     watch: BTreeSet<u32>,
     flips: Vec<Flip>,
+    collapses: Vec<Collapse>,
+    splits: Vec<Split>,
     moved: Vec<Moved>,
 }
 
@@ -368,6 +402,12 @@ impl State<'_> {
     // AI-FUNC-SUMMARY: Whether every node of a face is held fixed; returns bool; side effects: none.
     fn pinned_face(&self, f: &[u32]) -> bool {
         f.iter().all(|&n| self.pinned[n as usize])
+    }
+
+    // AI-FUNC-SUMMARY: Whether nodes a and b lie on one face of the bounding box (the edge between them lies in it); returns bool; side effects: none.
+    fn on_box_face(&self, a: u32, b: u32) -> bool {
+        let (x, y) = (self.p[a as usize], self.p[b as usize]);
+        (0..3).any(|d| (isclose(x[d], self.lo[d]) && isclose(y[d], self.lo[d])) || (isclose(x[d], self.hi[d]) && isclose(y[d], self.hi[d])))
     }
 
     // AI-FUNC-SUMMARY: Whether node n lies on the bounding box of the mesh as given; returns bool; side effects: none.
@@ -661,6 +701,263 @@ impl State<'_> {
         any
     }
 
+    // AI-FUNC-SUMMARY: The faces round node n on a surface -- between two densities, or held by one cell (the outer surface) -- each with the kind of surface it is on (the two densities, or the one and -1); returns Vec<(face, kind)>; side effects: none.
+    fn surface_faces(&self, n: u32, star: &[u32]) -> Vec<([u32; 3], (i64, i64))> {
+        let mut seen: BTreeMap<[u32; 3], Vec<i64>> = BTreeMap::new();
+        for &j in star {
+            let c = self.cells[j as usize];
+            for f in [[c[0], c[1], c[2]], [c[0], c[1], c[3]], [c[0], c[2], c[3]], [c[1], c[2], c[3]]] {
+                if f.contains(&n) {
+                    let mut k = f;
+                    k.sort_unstable();
+                    seen.entry(k).or_default().push(self.dens[j as usize]);
+                }
+            }
+        }
+        seen.into_iter()
+            .filter_map(|(f, d)| match d.len() {
+                1 => Some((f, (d[0], -1))),
+                2 if d[0] != d[1] => Some((f, (d[0].min(d[1]), d[0].max(d[1])))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // AI-FUNC-SUMMARY: Nodes sharing a cell with node n, n excluded; returns BTreeSet<u32>; side effects: none.
+    fn neighbours(&self, n: u32) -> BTreeSet<u32> {
+        self.star(n).iter().flat_map(|&j| self.cells[j as usize]).filter(|&m| m != n).collect()
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Whether node r may be collapsed onto node k, and if so the cells that replace the star of r and the worst score round r before and after.
+    // Inputs: the node removed, the node kept (it stays where it is).
+    // Returns: Some((old cells, new cells with their densities, worst old, worst new, on a surface)), or None when the collapse is not allowed or not better.
+    // Side effects: None.
+    // Notes: r must be unfixed, off the box and off any layer, with its whole star in the region. A node inside one density goes onto any neighbour (the
+    //   star is re-made as a cone from k, every density's volume kept); a node on a wall or the outer surface only along one kind of surface, onto a node
+    //   of a surface face round it, and only when it lies within collapse_tol of the surface left. The cells holding the edge go; every other cell of the
+    //   star keeps its density with r replaced by k, and must be positive. Refused when the link condition fails (a node next to both r and k that is not
+    //   on a cell of the edge), when a face would be held by three cells or a cell would repeat one round k, or when the worst score does not drop.
+    fn collapse_option(&self, r: u32, k: u32) -> Option<(Vec<u32>, Vec<([u32; 4], i64)>, f64, f64, bool)> {
+        if self.pinned[r as usize] || self.on_box(r) || self.on_layer.contains_key(&r) {
+            return None;
+        }
+        let star = self.star(r);
+        if star.iter().any(|&j| !self.may_change(j)) {
+            return None;
+        }
+        let kinds = star.iter().map(|&j| self.dens[j as usize]).collect::<BTreeSet<_>>().len();
+        let surf = self.surface_faces(r, &star);
+        let on_surface = !surf.is_empty();
+        if on_surface {
+            let types: BTreeSet<(i64, i64)> = surf.iter().map(|s| s.1).collect();
+            if self.prm.collapse_tol <= 0.0 || kinds > 2 || types.len() != 1 || !surf.iter().any(|s| s.0.contains(&k)) {
+                return None;
+            }
+        }
+        let ring: Vec<u32> = star.iter().copied().filter(|&j| self.cells[j as usize].contains(&k)).collect();
+        if ring.is_empty() {
+            return None;
+        }
+        // link condition: the nodes next to both r and k are those on the cells of the edge
+        let common: BTreeSet<u32> = self.neighbours(r).intersection(&self.neighbours(k)).copied().collect();
+        let on_edge: BTreeSet<u32> = ring.iter().flat_map(|&j| self.cells[j as usize]).filter(|&m| m != r && m != k).collect();
+        if common != on_edge {
+            return None;
+        }
+        let mut new = Vec::new();
+        for &j in &star {
+            if ring.contains(&j) {
+                continue;
+            }
+            let c = self.cells[j as usize].map(|m| if m == r { k } else { m });
+            if self.quality(&c).1 <= FLAT {
+                return None;
+            }
+            new.push((c, self.dens[j as usize]));
+        }
+        // no face held by three cells and no repeated cell round k
+        let mut faces: HashMap<[u32; 3], usize> = HashMap::new();
+        let mut seen_cells: BTreeSet<[u32; 4]> = BTreeSet::new();
+        let others: Vec<[u32; 4]> = self.star(k).into_iter().filter(|j| !ring.contains(j)).map(|j| self.cells[j as usize]).collect();
+        for c in new.iter().map(|x| x.0).chain(others) {
+            let mut key = c;
+            key.sort_unstable();
+            if !seen_cells.insert(key) {
+                return None;
+            }
+            for f in [[c[0], c[1], c[2]], [c[0], c[1], c[3]], [c[0], c[2], c[3]], [c[1], c[2], c[3]]] {
+                let mut fk = f;
+                fk.sort_unstable();
+                let e = faces.entry(fk).or_insert(0);
+                *e += 1;
+                if *e > 2 {
+                    return None;
+                }
+            }
+        }
+        if on_surface {
+            let left: Vec<[[f64; 3]; 3]> = surf
+                .iter()
+                .filter(|s| !s.0.contains(&k))
+                .map(|s| self.corners(&s.0.map(|m| if m == r { k } else { m })))
+                .collect();
+            if left.is_empty() || distance_to_triangles(&self.p[r as usize], &left) > self.prm.collapse_tol {
+                return None;
+            }
+        } else {
+            let before: f64 = star.iter().map(|&j| self.svol(&self.cells[j as usize])).sum();
+            let after: f64 = new.iter().map(|x| self.svol(&x.0)).sum();
+            if (after - before).abs() > 1e-9 * before.abs().max(1e-12) + 1e-15 {
+                return None;
+            }
+        }
+        let worst_old = star.iter().map(|&j| self.quality(&self.cells[j as usize]).0).fold(f64::NEG_INFINITY, f64::max);
+        let worst_new = new.iter().map(|x| self.quality(&x.0).0).fold(f64::NEG_INFINITY, f64::max);
+        if worst_new >= worst_old {
+            return None;
+        }
+        Some((star, new, worst_old, worst_new, on_surface))
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Sweeps of edge collapses, worst watched cell first: for a cell still bad, every edge both ways (collapse_option), taking the one with the lowest worst new score.
+    // Inputs: none (the state).
+    // Returns: whether any edge was collapsed.
+    // Side effects: Retires the removed node's star and adds its replacement cells, extends the watch list and the collapse log; the removed node is left unused.
+    fn collapse_pass(&mut self) -> bool {
+        let mut any = false;
+        for _ in 0..self.prm.sweeps {
+            let mut order: Vec<(f64, u32)> = self
+                .watch
+                .iter()
+                .filter(|&&i| self.alive[i as usize])
+                .map(|&i| (-self.quality(&self.cells[i as usize]).0, i))
+                .collect();
+            order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut changed = false;
+            for (_, i) in order {
+                if !self.alive[i as usize] || self.quality(&self.cells[i as usize]).0 <= self.prm.limit {
+                    continue;
+                }
+                let t = self.cells[i as usize];
+                type Candidate = (u32, u32, Vec<u32>, Vec<([u32; 4], i64)>, f64, f64, bool);
+                let mut best: Option<Candidate> = None;
+                for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+                    for (r, k) in [(t[a], t[b]), (t[b], t[a])] {
+                        if let Some((old, new, wo, wn, surf)) = self.collapse_option(r, k) {
+                            if best.as_ref().is_none_or(|x| wn < x.5) {
+                                best = Some((r, k, old, new, wo, wn, surf));
+                            }
+                        }
+                    }
+                }
+                let Some((r, k, old, new, wo, wn, surf)) = best else { continue };
+                let at = self.p[r as usize];
+                for &j in &old {
+                    self.alive[j as usize] = false;
+                    for &n in &self.cells[j as usize] {
+                        self.by_node[n as usize].retain(|&c| c != j);
+                    }
+                }
+                for (x, d) in new {
+                    let idx = self.cells.len() as u32;
+                    self.cells.push(x);
+                    self.dens.push(d);
+                    self.alive.push(true);
+                    if let Some(al) = self.allowed.as_mut() {
+                        al.push(true);
+                    }
+                    for &n in &x {
+                        self.by_node[n as usize].push(idx);
+                    }
+                    self.watch.insert(idx);
+                }
+                self.collapses.push(Collapse { removed: r, onto: k, on_surface: surf, at, worst: [wo, wn] });
+                changed = true;
+                any = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+        any
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Split the region's edges that are the longest edge of one of their cells and over split_ratio times the size wanted there (the
+    //   smaller of their two nodes'), longest relative to that size first, sweep after sweep until none is left: a node at the middle, every cell
+    //   holding the edge cut in two (longest-edge bisection).
+    // Inputs: none (the state).
+    // Returns: whether any edge was split.
+    // Side effects: Adds nodes (unfixed, size the mean of the edge's two) and cells, retires the cut ones, extends the watch list and the split log.
+    // Notes: Only edges whose cells are all in the region; never one with both nodes fixed, one lying in a face of the box (a new node there
+    //   would miss the boundary node sets) or a node on a layer. A cut keeps each cell's density and sign, and a middle node of a wall or outer-surface edge lies on
+    //   that surface, so faces between densities and the outer surface keep their shape.
+    fn split_pass(&mut self) -> bool {
+        let mut any = false;
+        for _ in 0..self.prm.sweeps.max(1) * 4 {
+            // longest-edge bisection: only the longest edge of a cell is a candidate, so an edge that may not be split
+            // never drives splits of the edges round it
+            let mut edges: BTreeMap<[u32; 2], ()> = BTreeMap::new();
+            for (j, c) in self.cells.iter().enumerate() {
+                if !self.alive[j] || !self.may_change(j as u32) {
+                    continue;
+                }
+                let (a, b) = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+                    .into_iter()
+                    .max_by(|x, y| {
+                        let l = |e: &(usize, usize)| norm(&sub(&self.p[c[e.0] as usize], &self.p[c[e.1] as usize]));
+                        l(x).total_cmp(&l(y))
+                    })
+                    .unwrap();
+                edges.insert([c[a].min(c[b]), c[a].max(c[b])], ());
+            }
+            let mut todo: Vec<(f64, [u32; 2], f64, f64)> = edges
+                .into_keys()
+                .filter_map(|e| {
+                    let (a, b) = (e[0], e[1]);
+                    if (self.pinned[a as usize] && self.pinned[b as usize]) || self.on_box_face(a, b)
+                        || self.on_layer.contains_key(&a) || self.on_layer.contains_key(&b)
+                    {
+                        return None;
+                    }
+                    let want = self.size[a as usize].min(self.size[b as usize]);
+                    let len = norm(&sub(&self.p[a as usize], &self.p[b as usize]));
+                    (want.is_finite() && want > 0.0 && len > self.prm.split_ratio * want).then_some((-len / want, e, len, want))
+                })
+                .collect();
+            todo.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            let mut changed = false;
+            for (_, e, len, want) in todo {
+                let ring = self.holding(&e);
+                if ring.is_empty() || ring.iter().any(|&j| !self.may_change(j)) {
+                    continue;
+                }
+                let (a, b) = (e[0], e[1]);
+                let m = self.p.len() as u32;
+                let mid = std::array::from_fn(|d| 0.5 * (self.p[a as usize][d] + self.p[b as usize][d]));
+                self.p.push(mid);
+                self.pinned.push(false);
+                self.size.push(0.5 * (self.size[a as usize] + self.size[b as usize]));
+                self.by_node.push(Vec::new());
+                for j in ring {
+                    let c = self.cells[j as usize];
+                    let d = self.dens[j as usize];
+                    let halves = [c.map(|v| if v == b { m } else { v }), c.map(|v| if v == a { m } else { v })];
+                    self.replace(&[j], &halves, d);
+                }
+                self.splits.push(Split { edge: e, node: m, length: len, wanted: want });
+                changed = true;
+                any = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+        any
+    }
+
     // AI-FUNC-SUMMARY: Live cells of no or negative volume, ascending; returns Vec<u32>; side effects: none.
     fn inverted(&self) -> Vec<u32> {
         (0..self.cells.len() as u32)
@@ -812,9 +1109,9 @@ impl State<'_> {
 }
 
 // AI-FUNC-SUMMARY:
-// Purpose: Repair inverted cells and cells over the aspect-ratio limit by simHelper's flip_repair rule: padding flats first, then flips and single-node moves alternating (at most four times), then a joint pass for cells still inverted and flips and moves again.
+// Purpose: Repair inverted cells and cells over the aspect-ratio limit by simHelper's flip_repair rule: padding flats first, then flips, edge collapses (with `collapse`) and single-node moves alternating (at most four times), then a joint pass for cells still inverted and flips, collapses and moves again.
 // Inputs: points, cells, densities, fixed nodes (a cohesive layer's), optional layer faces, parameters.
-// Returns: Repaired (points, live cells in order, densities, report), or an error for ragged inputs or an index out of range.
+// Returns: Repaired (points -- a collapsed node stays, unused --, live cells in order, densities, report), or an error for ragged inputs or an index out of range.
 // Side effects: None.
 // Notes: Never removes a face or edge whose nodes are all fixed, never flips between densities, never leaves a cell over the limit it was not over. Ties in the order cells are visited go to the lower index, so a run is deterministic; simHelper's Python visits tied cells in set order, so the two may take different but equally valid repairs.
 pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], layer: &[u32], prm: &RepairParams) -> Result<Repaired> {
@@ -850,6 +1147,9 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
             }
         }
     }
+    if prm.split && prm.size.as_ref().is_none_or(|s| s.len() != n) {
+        return Err(RustMsptError::InvalidConfig("split needs a size for every node".into()));
+    }
     if prm.region.as_ref().is_some_and(|r| r.iter().any(|&c| c as usize >= m)) {
         return Err(RustMsptError::InvalidConfig("a region cell index is out of range".into()));
     }
@@ -874,7 +1174,8 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
         dens: density.to_vec(),
         alive: vec![true; m],
         by_node,
-        pinned: fixed,
+        pinned: fixed.to_vec(),
+        size: prm.size.clone().unwrap_or_default(),
         on_layer,
         lo,
         hi,
@@ -882,6 +1183,8 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
         allowed,
         watch: BTreeSet::new(),
         flips: Vec::new(),
+        collapses: Vec::new(),
+        splits: Vec::new(),
         moved: Vec::new(),
     };
     let first: Vec<(f64, f64)> = st.cells.par_iter().map(|c| {
@@ -920,18 +1223,23 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
         .copied()
         .filter(|&i| prm.padding.is_none_or(|pad| st.dens[i as usize] != pad) && st.may_change(i))
         .collect();
+    if prm.split {
+        st.split_pass();
+    }
     for _ in 0..4 {
         let flipped = st.flip_pass();
+        let collapsed = prm.collapse && st.collapse_pass();
         let shifted = st.move_pass();
-        if !(flipped || shifted) {
+        if !(flipped || collapsed || shifted) {
             break;
         }
     }
     if !st.inverted().is_empty() && st.joint_pass() {
         for _ in 0..4 {
             let flipped = st.flip_pass();
+            let collapsed = prm.collapse && st.collapse_pass();
             let shifted = st.move_pass();
-            if !(flipped || shifted) {
+            if !(flipped || collapsed || shifted) {
                 break;
             }
         }
@@ -952,7 +1260,9 @@ pub fn repair(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], lay
     let report = RepairReport {
         bad_before: bad0.len(),
         to_padding,
+        splits: st.splits,
         flips: st.flips,
+        collapses: st.collapses,
         nodes_moved: st.moved,
         inverted_after: after.iter().filter(|q| q.1 <= 0.0).count(),
         over_limit_after: after.iter().filter(|q| q.2 > prm.limit).count(),
@@ -1056,6 +1366,81 @@ mod tests {
             }
         }
         seen.into_iter().filter(|(_, d)| d.len() == 2 && d[0] != d[1]).map(|(f, _)| f).collect()
+    }
+
+    // AI-FUNC-SUMMARY: Area of the faces between two densities and volume of each density, for a mesh; returns (area, BTreeMap density -> volume).
+    fn interface_area_and_volumes(pts: &[[f64; 3]], tets: &[[u32; 4]], density: &[i64]) -> (f64, BTreeMap<i64, f64>) {
+        let area: f64 = interface(tets, density)
+            .iter()
+            .map(|f| 0.5 * norm(&cross(&sub(&pts[f[1] as usize], &pts[f[0] as usize]), &sub(&pts[f[2] as usize], &pts[f[0] as usize]))))
+            .sum();
+        let mut vol: BTreeMap<i64, f64> = BTreeMap::new();
+        for (c, &d) in tets.iter().zip(density) {
+            let q: [[f64; 3]; 4] = std::array::from_fn(|k| pts[c[k] as usize]);
+            *vol.entry(d).or_default() += aspect_ratio(&q).1;
+        }
+        (area, vol)
+    }
+
+    // AI-FUNC-SUMMARY: Verify splitting a two-density cube to a small size leaves no long edge off the box, keeps every cell positive, each density's volume and the area between the densities, and adds the new nodes after the given ones.
+    #[test]
+    fn long_edges_are_split_keeping_volumes_and_the_interface() {
+        let (pts, tets) = cube(2);
+        let n = pts.len() / 3;
+        let cells: Vec<[u32; 4]> = tets.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        let density: Vec<i64> = cells.iter().map(|c| if c.iter().map(|&v| pts[3 * v as usize]).sum::<f64>() < 4.0 { 1 } else { 1000 }).collect();
+        let p0: Vec<[f64; 3]> = pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let (area0, vol0) = interface_area_and_volumes(&p0, &cells, &density);
+        let fixed = vec![false; n];
+        let prm = RepairParams { limit: 1e9, split: true, size: Some(vec![0.6; n]), split_ratio: 1.5, ..RepairParams::default() };
+        let out = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
+        assert!(!out.report.splits.is_empty());
+        assert_eq!(out.points.len(), n + out.report.splits.len());
+        assert_eq!(&out.points[..n], &p0[..]);
+        let (area1, vol1) = interface_area_and_volumes(&out.points, &out.tets, &out.density);
+        assert!((area1 - area0).abs() < 1e-9 * area0);
+        for (d, v) in &vol0 {
+            assert!((vol1[d] - v).abs() < 1e-9 * v);
+        }
+        let in_face = |x: &[f64; 3], y: &[f64; 3]| (0..3).any(|d| (x[d].abs() < 1e-12 && y[d].abs() < 1e-12) || ((x[d] - 2.0).abs() < 1e-12 && (y[d] - 2.0).abs() < 1e-12));
+        for c in &out.tets {
+            let q: [[f64; 3]; 4] = std::array::from_fn(|k| out.points[c[k] as usize]);
+            assert!(aspect_ratio(&q).1 > 0.0);
+            for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+                let (x, y) = (&out.points[c[a] as usize], &out.points[c[b] as usize]);
+                if !in_face(x, y) {
+                    assert!(norm(&sub(x, y)) <= 1.5 * 0.6 + 1e-12, "edge {} left", norm(&sub(x, y)));
+                }
+            }
+        }
+    }
+
+    // AI-FUNC-SUMMARY: Verify splits stay inside the region, never cut an edge of two fixed nodes, and that a split without a size for every node is refused.
+    #[test]
+    fn splits_stay_in_the_region_and_off_fixed_edges() {
+        let (pts, tets) = cube(3);
+        let n = pts.len() / 3;
+        let density = vec![1000i64; tets.len() / 4];
+        let mut fixed = vec![false; n];
+        for (k, f) in fixed.iter_mut().enumerate() {
+            *f = pts[3 * k + 2] > 2.5;
+        }
+        let region: Vec<u32> = (0..(tets.len() / 4) as u32).filter(|&j| {
+            let c = &tets[4 * j as usize..4 * j as usize + 4];
+            c.iter().all(|&v| pts[3 * v as usize] <= 1.0 && pts[3 * v as usize + 1] <= 1.0)
+        }).collect();
+        let prm = RepairParams { limit: 1e9, split: true, size: Some(vec![0.4; n]), region: Some(region), rings: 0, ..RepairParams::default() };
+        let out = repair(&pts, &tets, &density, &fixed, &[], &prm).unwrap();
+        assert!(!out.report.splits.is_empty());
+        for s in &out.report.splits {
+            let (a, b) = (s.edge[0] as usize, s.edge[1] as usize);
+            assert!(!(fixed[a] && fixed[b]));
+            for v in [a, b] {
+                assert!(pts[3 * v] <= 1.0 && pts[3 * v + 1] <= 1.0);
+            }
+        }
+        let bad = RepairParams { split: true, size: Some(vec![0.4; n - 1]), ..RepairParams::default() };
+        assert!(repair(&pts, &tets, &density, &fixed, &[], &bad).is_err());
     }
 
     // AI-FUNC-SUMMARY: Verify a repair across a two-density mesh leaves the faces between the densities exactly as they were, and that two runs agree.
@@ -1177,6 +1562,57 @@ mod tests {
         }
         let p81 = &out.points[81];
         assert_eq!(p81, &[pts[243], pts[244], pts[245]], "the bad node outside the region stays");
+    }
+
+    // AI-FUNC-SUMMARY: Verify a node pushed onto its neighbour inside one density is collapsed away with `collapse`: the volume is kept, no cell is inverted, the collapse is logged, and without `collapse` the same mesh has none.
+    #[test]
+    fn a_squeezed_node_is_collapsed_inside_one_density() {
+        let (mut pts, tets) = cube(3);
+        // node 21 (1,1,1) almost onto node 22 (2,1,1); 22 is fixed so only 21 can go
+        pts[3 * 21] = 1.97;
+        let density = vec![1001i64; tets.len() / 4];
+        let mut fixed = vec![false; pts.len() / 3];
+        fixed[22] = true;
+        let vol = |p: &[[f64; 3]], t: &[[u32; 4]]| -> f64 {
+            t.iter().map(|c| aspect_ratio(&[p[c[0] as usize], p[c[1] as usize], p[c[2] as usize], p[c[3] as usize]]).1).sum()
+        };
+        let p0: Vec<[f64; 3]> = pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let c0: Vec<[u32; 4]> = tets.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        let fixed21 = { let mut f = fixed.clone(); f[21] = true; f };
+        let base = RepairParams { limit: 10.0, ..RepairParams::default() };
+        let plain = repair(&pts, &tets, &density, &fixed21, &[], &base).unwrap();
+        let with = repair(&pts, &tets, &density, &fixed, &[], &RepairParams { collapse: true, ..base.clone() }).unwrap();
+        assert!(plain.report.collapses.is_empty());
+        assert!(plain.report.over_limit_after > 0, "with both nodes fixed the squeeze stays");
+        assert!(!with.report.collapses.is_empty(), "the squeezed node is collapsed");
+        assert!(with.report.collapses.iter().all(|c| !c.on_surface));
+        assert_eq!(with.report.inverted_after, 0);
+        assert!((vol(&with.points, &with.tets) - vol(&p0, &c0)).abs() < 1e-9);
+        assert!(with.tets.iter().all(|c| !c.contains(&with.report.collapses[0].removed)));
+    }
+
+    // AI-FUNC-SUMMARY: Verify a node on the wall between two densities is collapsed only with collapse_tol > 0, only along the wall, and the wall stays the plane it was.
+    #[test]
+    fn a_wall_node_is_collapsed_only_along_the_wall() {
+        let (mut pts, tets) = cube(4);
+        let cells: Vec<[u32; 4]> = tets.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        let density: Vec<i64> = cells
+            .iter()
+            .map(|c| if c.iter().map(|&v| pts[3 * v as usize]).sum::<f64>() < 8.0 { 1 } else { 1001 })
+            .collect();
+        // node 32 (2,1,1) on the wall x = 2, pushed along it almost onto node 37 (2,2,1)
+        assert_eq!(&pts[3 * 32..3 * 32 + 3], &[2.0, 1.0, 1.0]);
+        pts[3 * 32 + 1] = 1.96;
+        let fixed = vec![false; pts.len() / 3];
+        let base = RepairParams { limit: 10.0, collapse: true, ..RepairParams::default() };
+        let off = repair(&pts, &tets, &density, &fixed, &[], &base).unwrap();
+        assert!(off.report.collapses.iter().all(|c| !c.on_surface), "collapse_tol 0 keeps every wall node");
+        let on = repair(&pts, &tets, &density, &fixed, &[], &RepairParams { collapse_tol: 1e-6, ..base }).unwrap();
+        assert!(on.report.collapses.iter().any(|c| c.on_surface), "the wall node is collapsed along the wall");
+        assert_eq!(on.report.inverted_after, 0);
+        for f in interface(&on.tets, &on.density) {
+            assert!(f.iter().all(|&v| on.points[v as usize][0] == 2.0), "a wall face left the plane x = 2");
+        }
     }
 
     // AI-FUNC-SUMMARY: Verify ragged inputs and out-of-range indices are refused.
