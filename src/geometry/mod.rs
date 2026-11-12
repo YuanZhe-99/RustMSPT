@@ -11,6 +11,7 @@ pub mod render_scene;
 pub mod s2;
 pub mod scene_render;
 pub mod spatial;
+pub mod tet_local;
 pub mod tet_repair;
 pub mod tet_smooth;
 pub mod void_index;

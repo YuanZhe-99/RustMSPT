@@ -31,6 +31,7 @@ RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具�
 | [pipeline-state-map.md](reference/pipeline-state-map.md) | `transfer/{npy,locate}.rs`、`gpu/tet_candidates.rs`、`pipeline/state_map.rs`、`config/state_map.rs` |
 | [pipeline-closest.md](reference/pipeline-closest.md) | `geometry/closest.rs`、`gpu/closest_candidates.rs`、`pipeline/closest.rs`、`config/closest.rs` |
 | [pipeline-tet-repair.md](reference/pipeline-tet-repair.md) | `geometry/tet_repair.rs`、`pipeline/tet_repair.rs`、`config/tet_repair.rs` |
+| [geometry-tet-local.md](reference/geometry-tet-local.md) | `geometry/tet_local/{mod,cleanup,patch}.rs`（`tet-repair` 的 `mode: local`） |
 | [pipeline-optimize.md](reference/pipeline-optimize.md) | `pipeline/optimize.rs` |
 
 ## 算法（概念性说明）

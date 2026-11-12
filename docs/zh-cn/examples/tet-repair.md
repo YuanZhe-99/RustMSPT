@@ -120,3 +120,68 @@ Cohesive-Layer 倾斜 5 % 交接（477,302 个单元，2,274 个坏单元）：
 ```
 
 Merge 清理另加 `domain`（Al 1000，颗粒 k 为 2000 + k）、`region_only: true`、`surface_collapse: true` 和 `coarsen_beta: 0.7`。
+
+## 局部模式
+
+```yaml
+tet_repair:
+  mode: local
+  points: repair/points.npy
+  tets: repair/tets.npy
+  density: repair/density.npy      # 1000 = Al（膜相，matrix_density），1 = SiC
+  fixed: repair/fixed.npy
+  output_dir: repair/local
+  limit: 5.0                       # AR 目标
+  min_dihedral: 10.0
+  min_height: 0.02
+  radius: 0.5                      # 种子周围的补丁半径
+  local_surface_tol: 0.0002        # 界面三角形距参考表面不超过此值（v2）
+  boundary: slide                  # 自由面节点在自由参考表面上滑动（默认：hold）
+  boundary_tol: 0.002              # 自由面的同类容差（默认：local_surface_tol）
+  cpu_max: 6
+  # 默认值：ar_ceiling 2 x limit, max_rounds 12, max_patches 64, patch_seconds 600,
+  #           total_seconds 5400, max_growth 6, matrix_density 1000,
+  #           curve_max = local_surface_tol, feature_angle 30
+  # 局部模式不读取 surface_tol（v2）；它属于 smooth 模式
+```
+
+版本 2（`tet-repair-local-v2`）用上面的配置在 Cohesive-Layer 的两个算例上实测（limit 5，`min_dihedral` 10，`min_height` 0.02，`radius` 0.5，6 线程）：竖直布局 455,935 个单元，602 个坏单元 -> 28（0 个翻转，0 个超过 AR 10，最大 AR 9.71，150 个薄膜单元），50 s；倾斜布局 470,008 个单元，1,986 个坏单元 -> 31（0 个翻转，0 个超过 AR 10，最大 AR 8.25），41 s。界面节点距输入表面在 0.2 nm 之内，面探针在 0.5 nm 之内，SiC 体积相对变化 1e-6，两次运行结果相同。下面的输出和报告来自 **v1**（`tet-repair-local-v1`，其他输入网格，没有参考表面），算例为 Cohesive-Layer 倾斜 5 % 交接网格（477,302 个单元，2,274 个坏单元；长度单位 µm）；v2 另在 `before` / `after` 中报告 `thin_film`、`over_limit`、`dihedral_under`，并在每个补丁中报告 `stopped_by_growth` / `wall_nodes`：
+
+```
+[tet-repair local] round 1: 2274 bad cells (2274 can seed), 55 patches, 98839 cells in them
+[tet-repair local] round 1 done: bad cells 2274 -> 751; wall 0.8 s
+[tet-repair local] round 2: 751 bad cells (751 can seed), 40 patches, 74356 cells in them
+[tet-repair local] round 2 done: bad cells 751 -> 148; wall 1.1 s
+[tet-repair local] round 3: 148 bad cells (148 can seed), 17 patches, 31432 cells in them
+[tet-repair local] round 3 done: bad cells 148 -> 27; wall 1.2 s
+[tet-repair local] round 4: 27 bad cells (27 can seed), 10 patches, 18176 cells in them
+[tet-repair local] round 4 done: bad cells 27 -> 2; wall 1.2 s
+[tet-repair local] round 5: 2 bad cells (2 can seed), 1 patches, 1802 cells in them
+[tet-repair local] round 5 done: bad cells 2 -> 0; wall 1.3 s
+[tet-repair local] round 6: no bad cell left
+[tet-repair local] 472618 cells: 2274 bad before, 0 after (0 inverted, 0 over AR 10), 5 rounds; AR max 4.969, dihedral min 10.11, height min 0.02012; 63522 replaced, 58838 new, 137 nodes added; 1.36 s
+```
+
+Python 原型（`seam_local_cut.py --no-merge --auto --keep-rows`，6 个进程）对同一网格需要 438 s、6 轮。`cpu_max: 1` 时输出逐字节相同（2.9 s）。报告的 `repair` 块（只列一轮、一个补丁、一遍，数值已取整；略去 `params`）：
+
+```json
+{
+  "before": { "cells": 477302, "bad": 2274, "inverted": 118, "over_ceiling": 916, "ar_max": 74676.19, "dihedral_min": 0.1629, "height_min": 0.000394 },
+  "after": { "cells": 472618, "bad": 0, "inverted": 0, "over_ceiling": 0, "ar_max": 4.9689, "dihedral_min": 10.106, "height_min": 0.020124 },
+  "held_nodes": 7411, "nodes_in": 95534, "nodes_out": 95671, "input_nodes_moved": 3716,
+  "nonmanifold_faces": 0, "boundary_faces_in": 9126, "boundary_faces": 9126,
+  "cells_replaced": 63522, "cells_new": 58838,
+  "volume_before": { "1": 110.674747, "1000": 327.946301 },
+  "volume_after": { "1": 110.627706, "1000": 327.993342 },
+  "stop": "no bad cell left",
+  "rounds": [
+    { "round": 1, "bad_before": 2274, "bad_after": 751, "can_seed": 2274, "patch_cells": 98839, "seconds_wall": 0.83,
+      "patches": [
+        { "name": "r1p1", "centre": [5.6268, 2.0087, 3.0254], "cells_in": 1897, "cells_out": 1702, "bad_in": 261, "bad_out": 16, "failed": null,
+          "info": { "passes": 11, "rescue_rounds": 3, "collapses": 67, "flips": 88, "splits": 18, "smooth_moves": 161, "h0": 0.1716,
+                    "cells_in": 1897, "cells_out": 1702, "wall_faces": 290, "interface_nodes_fixed": 0, "stopped_by_time": false, "seconds": 0.138,
+                    "trend": [ { "pass": 1, "cells": 1675, "collapses": 52, "flips": 64, "smooth_moves": 78, "over_limit": 50, "ar_max": 40.26, "dihedral_min": 4.44, "height_min": 0.00848, "improved": true } ] } }
+      ] }
+  ]
+}
+```

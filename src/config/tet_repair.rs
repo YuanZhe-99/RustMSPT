@@ -17,6 +17,16 @@ use serde::Deserialize;
 //   define the feature surfaces (default density), `surface_collapse` (default false) surface collapses and surface edge swaps,
 //   `region_only` (default false: region plus every bad cell), `coarsen_beta` (> 0: coarsen edges under beta x the target size first,
 //   the Merge cleanup) and `coarsen_gamma` (default 1.6, longest new edge over the target).
+//   `mode` "local": rounds of disjoint patches round the bad cells, repaired by local operations in parallel (geometry::tet_local; limit,
+//   min_dihedral, min_height, fixed and cpu_max apply, nothing else above, `surface_tol` included); local only: `radius` (default 0.5, patch = cells with
+//   a node this close to the seed), `ar_ceiling` (default 2 x limit: a cell over it is never traded for a dihedral or a height),
+//   `max_rounds` (12), `max_patches` (64, per round), `patch_seconds` (600), `total_seconds` (5400, no new round after it),
+//   `max_growth` (6, a patch that grows past this many times its cells is left as it was) and `matrix_density` (1000, the film phase:
+//   its faces against other densities are the walls, its cells give a patch's size reference).
+//   Local mode v2 keeps interfaces and free faces on a reference surface of the input: `local_surface_tol` (0.0002, how far an
+//   interface may leave it), `boundary_tol` (default local_surface_tol, the same for free faces), `curve_max` (default
+//   local_surface_tol, largest bulge of the smooth patch over a flat reference triangle), `feature_angle` (30 deg) and `boundary`
+//   ("hold": free-face nodes are held; "slide": those not in `fixed` slide on the free reference surface).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TetRepairParams {
     pub points: String,
@@ -74,6 +84,77 @@ pub struct TetRepairParams {
     pub coarsen_beta: f64,
     #[serde(default = "default_coarsen_gamma")]
     pub coarsen_gamma: f64,
+    #[serde(default = "default_radius")]
+    pub radius: f64,
+    #[serde(default)]
+    pub ar_ceiling: Option<f64>,
+    #[serde(default = "default_max_rounds")]
+    pub max_rounds: usize,
+    #[serde(default = "default_max_patches")]
+    pub max_patches: usize,
+    #[serde(default = "default_patch_seconds")]
+    pub patch_seconds: f64,
+    #[serde(default = "default_total_seconds")]
+    pub total_seconds: f64,
+    #[serde(default = "default_max_growth")]
+    pub max_growth: f64,
+    #[serde(default = "default_matrix_density")]
+    pub matrix_density: i64,
+    #[serde(default)]
+    pub local_surface_tol: Option<f64>,
+    #[serde(default)]
+    pub curve_max: Option<f64>,
+    #[serde(default)]
+    pub boundary_tol: Option<f64>,
+    #[serde(default = "default_feature_angle")]
+    pub feature_angle: f64,
+    #[serde(default = "default_boundary")]
+    pub boundary: String,
+}
+
+// AI-FUNC-SUMMARY: Default local-mode feature angle in degrees (a reference node whose triangles turn more than this from its normal does not bend the smooth patch); returns 30; side effects: none.
+fn default_feature_angle() -> f64 {
+    30.0
+}
+
+// AI-FUNC-SUMMARY: Default local-mode treatment of free-face nodes; returns "hold"; side effects: none.
+fn default_boundary() -> String {
+    "hold".into()
+}
+
+// AI-FUNC-SUMMARY: Default local-mode patch radius; returns 0.5; side effects: none.
+fn default_radius() -> f64 {
+    0.5
+}
+
+// AI-FUNC-SUMMARY: Default local-mode number of rounds; returns 12; side effects: none.
+fn default_max_rounds() -> usize {
+    12
+}
+
+// AI-FUNC-SUMMARY: Default local-mode patches per round; returns 64; side effects: none.
+fn default_max_patches() -> usize {
+    64
+}
+
+// AI-FUNC-SUMMARY: Default local-mode time cap of one patch in seconds; returns 600; side effects: none.
+fn default_patch_seconds() -> f64 {
+    600.0
+}
+
+// AI-FUNC-SUMMARY: Default local-mode total time cap in seconds; returns 5400; side effects: none.
+fn default_total_seconds() -> f64 {
+    5400.0
+}
+
+// AI-FUNC-SUMMARY: Default local-mode growth cap of a patch; returns 6; side effects: none.
+fn default_max_growth() -> f64 {
+    6.0
+}
+
+// AI-FUNC-SUMMARY: Default local-mode matrix (film phase) density; returns 1000; side effects: none.
+fn default_matrix_density() -> i64 {
+    1000
 }
 
 // AI-FUNC-SUMMARY: Default longest new edge over the target size in smooth-mode coarsening; returns 1.6; side effects: none.

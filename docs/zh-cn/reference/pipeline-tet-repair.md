@@ -26,6 +26,8 @@
 | `METHOD_VERSION` | `src/pipeline/tet_repair.rs:9` | `tet-repair-v4`，写入每份报告。 |
 | `TetRepairPipeline` | `src/pipeline/tet_repair.rs:11` | 该子命令的流水线。 |
 | `TetRepairPipeline::run` | `src/pipeline/tet_repair.rs:22` | 读取、修复、写出网格和报告。 |
+| `run_local` | `src/pipeline/tet_repair.rs` | `mode: local`：局部修复（`geometry::tet_local`，见 [geometry-tet-local.md](geometry-tet-local.md)）及其输出。 |
+| `LOCAL_METHOD_VERSION` | `src/pipeline/tet_repair.rs` | `tet-repair-local-v2`。 |
 
 ## `src/geometry/tet_repair.rs`
 
@@ -71,3 +73,10 @@
 - **返回：** `Ok`，或数组不可读、I/O 失败时的错误。
 - **副作用：** 在 `output_dir` 下写 `points.npy`、`tets.npy`、`density.npy`、`domain.npy`、`kept_rows.npy`、`removed_rows.npy`、`node_moved.npy`、`new_patch.npy`、`removed_patch.npy` 和 `report.json`（`method_version` 为 `tet-repair-smooth-v1`）；进度打印到 stderr，并打印一行摘要。
 - **说明：** 各函数见 [`geometry-tet-smooth.md`](geometry-tet-smooth.md)。
+
+### `run_local(c, started, pts, cells, dens, pinned) -> Result<()>`
+- **用途：** `mode: local`：运行 `geometry::tet_local::repair_local`，写出网格和报告。
+- **参数：** 配置块——共用键 `limit`（AR 目标；给 5）、`min_dihedral`、`min_height`、`cpu_max`（局部模式不再读取 `surface_tol`，它属于 smooth 模式）；局部模式专用键 `radius`（0.5，补丁是有节点落在种子这么近范围内的单元）、`ar_ceiling`（默认 `2 * limit`：超过它的单元绝不用来换二面角或高度）、`max_rounds`（12）、`max_patches`（每轮 64）、`patch_seconds`（600）、`total_seconds`（5400，之后不再开新一轮）、`max_growth`（6，单元数超过原来这么多倍的补丁保持原样）、`matrix_density`（1000，膜相：它与其他密度之间的面是界面壁面，它的单元给出补丁的尺寸基准），以及 v2 的键 `local_surface_tol`（0.0002，界面三角形可偏离参考表面的距离）、`boundary_tol`（默认 `local_surface_tol`，自由面的同类容差）、`curve_max`（默认 `local_surface_tol`，光滑曲面片偏离平面三角形的最大值）、`feature_angle`（30 度，参考节点处有三角形与其法向相差超过它时，该节点不使曲面片弯曲）和 `boundary`（`hold`，默认，或 `slide`；其他值返回 `InvalidConfig`）——、开始时间、节点、单元、密度、固定标记。`layer`、`region`、`rings`、`sweeps`、`padding`、`collapse`、`split`、`domain` 及其他 flip / smooth 的键不使用。
+- **返回：** `Ok`；数组有误或 I/O 失败时返回错误；全部写完之后，若结果中有面属于两个以上单元或（仅 `boundary: hold` 时）边界面数与输入不同，返回 `InvalidConfig`（`boundary: slide` 时边界面数可以改变，只做报告）。
+- **副作用：** 在 `output_dir` 下写 `points.npy`（输入节点保持行号，新节点接在后面）、`tets.npy`（未动的单元按输入顺序，再接各补丁的单元）、`density.npy`、`is_old.npy`（int64，未动的单元为 1）和 `report.json`（`method_version` 为 `tet-repair-local-v2`）；每轮向 stderr 打印一行进度，并打印一行摘要。
+- **说明：** 各函数见 [`geometry-tet-local.md`](geometry-tet-local.md)。结果与线程数无关；只有 `patch_seconds` 或 `total_seconds` 生效时才会改变。

@@ -18,7 +18,7 @@ impl Pipeline for TetRepairPipeline {
     // Inputs: self.config (paths, limit, sweeps, wall_tol, padding, joint_tol, seed, worker cap, optional dihedral and height thresholds, optional region and rings, optional collapse and its surface tolerance, optional split with its size field and ratio).
     // Returns: Ok, or an error for unreadable or ragged arrays, an index out of range, or an I/O failure.
     // Side effects: Reads four to seven .npy files; creates output_dir and writes points.npy, tets.npy, density.npy, report.json; prints one summary line.
-    // Notes: See docs/en-us/algorithms/tet-repair.md. Deterministic for a given seed.
+    // Notes: See docs/en-us/algorithms/tet-repair.md. Deterministic for a given seed. `mode: smooth` and `mode: local` read the same four arrays and hand over to run_smooth / run_local.
     fn run(&self) -> Result<()> {
         let c = &self.config.tet_repair;
         let started = Instant::now();
@@ -44,8 +44,11 @@ impl Pipeline for TetRepairPipeline {
         if c.mode == "smooth" {
             return run_smooth(c, started, &pts, &cells, &dens, &pinned, region.as_deref());
         }
+        if c.mode == "local" {
+            return run_local(c, started, &pts, &cells, &dens, &pinned);
+        }
         if c.mode != "flip" {
-            return Err(RustMsptError::InvalidConfig(format!("tet_repair.mode must be flip or smooth, not {}", c.mode)));
+            return Err(RustMsptError::InvalidConfig(format!("tet_repair.mode must be flip, smooth or local, not {}", c.mode)));
         }
         let size = match &c.size {
             Some(path) => Some(read_npy(Path::new(path))?.to_f64()?),
@@ -186,5 +189,74 @@ fn run_smooth(
         out.tets.len(), r["bad_before"], r["bad_after"], r["inverted_after"], r["worst_after"].as_f64().unwrap_or(f64::NAN),
         r["cells_removed"], r["cells_new"], r["nodes_moved_gt_1nm"], repair_s
     );
+    Ok(())
+}
+
+pub const LOCAL_METHOD_VERSION: &str = "tet-repair-local-v2";
+
+// AI-FUNC-SUMMARY:
+// Purpose: The local repair (mode: local): run geometry::tet_local::repair_local and write its mesh and report.
+// Inputs: the config block, the start time, points, cells, density, fixed flags.
+// Returns: Ok; an error for bad arrays, an I/O failure, or (after writing everything) a result with a face in more than two cells or a changed number of boundary faces.
+// Side effects: Writes points.npy, tets.npy, density.npy, is_old.npy and report.json under output_dir; prints progress to stderr and one summary line.
+// Notes: Input nodes keep their rows and new nodes follow; untouched cells come first in input order, then each patch's cells.
+fn run_local(c: &crate::config::tet_repair::TetRepairParams, started: Instant, pts: &[f64], cells: &[u32], dens: &[i64], pinned: &[bool]) -> Result<()> {
+    use crate::geometry::tet_local::{repair_local, LocalRepairParams};
+    use crate::geometry::tet_smooth::quality::Limits;
+    let lim = Limits { limit: c.limit, min_dihedral: c.min_dihedral.unwrap_or(0.0), min_height: c.min_height.unwrap_or(0.0) };
+    let mut prm = LocalRepairParams::new(lim);
+    prm.ar_ceiling = c.ar_ceiling.unwrap_or(2.0 * c.limit);
+    prm.radius = c.radius;
+    prm.max_rounds = c.max_rounds;
+    prm.max_patches = c.max_patches;
+    prm.patch_seconds = c.patch_seconds;
+    prm.total_seconds = c.total_seconds;
+    prm.max_growth = c.max_growth;
+    prm.surface_tol = c.local_surface_tol.unwrap_or(prm.surface_tol);
+    prm.matrix_density = c.matrix_density;
+    prm.feature_deg = c.feature_angle;
+    prm.curve_max = c.curve_max.unwrap_or(prm.surface_tol);
+    prm.boundary_tol = c.boundary_tol.unwrap_or(prm.surface_tol);
+    prm.slide_boundary = match c.boundary.as_str() {
+        "hold" => false,
+        "slide" => true,
+        other => return Err(RustMsptError::InvalidConfig(format!("tet_repair.boundary must be hold or slide, not {other}"))),
+    };
+    let read_s = started.elapsed().as_secs_f64();
+    let t = Instant::now();
+    let (out, workers) = run_in_cpu_pool("tet-repair", c.cpu_max, || Ok((repair_local(pts, cells, dens, pinned, &prm)?, rayon::current_num_threads())))?;
+    let repair_s = t.elapsed().as_secs_f64();
+    let dir = Path::new(&c.output_dir);
+    std::fs::create_dir_all(dir)?;
+    let flat_p: Vec<f64> = out.points.iter().flatten().copied().collect();
+    let flat_t: Vec<i64> = out.tets.iter().flatten().map(|&v| i64::from(v)).collect();
+    let old: Vec<i64> = out.is_old.iter().map(|&o| i64::from(o)).collect();
+    write_npy_f64(&dir.join("points.npy"), &[out.points.len(), 3], &flat_p)?;
+    write_npy_i64(&dir.join("tets.npy"), &[out.tets.len(), 4], &flat_t)?;
+    write_npy_i64(&dir.join("density.npy"), &[out.density.len()], &out.density)?;
+    write_npy_i64(&dir.join("is_old.npy"), &[old.len()], &old)?;
+    let identity = crate::version::build_identity();
+    let report = serde_json::json!({
+        "method_version": LOCAL_METHOD_VERSION,
+        "tool": serde_json::to_value(&identity).unwrap_or(serde_json::Value::Null),
+        "points": out.points.len(),
+        "cells": out.tets.len(),
+        "repair": out.report,
+        "workers": workers,
+        "wall_time_s": {"read": read_s, "repair": repair_s, "total": started.elapsed().as_secs_f64()},
+    });
+    std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&report).unwrap_or_default())?;
+    let r = &out.report;
+    println!(
+        "[tet-repair local] {} cells: {} bad before, {} after ({} inverted, {} over AR {}), {} rounds; AR max {:.3}, dihedral min {:.2}, height min {:.5}; {} replaced, {} new, {} nodes added; {:.2} s",
+        out.tets.len(), r.before.bad, r.after.bad, r.after.inverted, r.after.over_ceiling, prm.ar_ceiling, r.rounds.len(),
+        r.after.ar_max, r.after.dihedral_min, r.after.height_min, r.cells_replaced, r.cells_new, r.nodes_out - r.nodes_in, repair_s
+    );
+    if r.nonmanifold_faces > 0 || (!prm.slide_boundary && r.boundary_faces != r.boundary_faces_in) {
+        return Err(RustMsptError::InvalidConfig(format!(
+            "tet-repair local: invalid result ({} faces in more than two cells, boundary faces {} -> {})",
+            r.nonmanifold_faces, r.boundary_faces_in, r.boundary_faces
+        )));
+    }
     Ok(())
 }
