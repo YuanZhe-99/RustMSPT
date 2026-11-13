@@ -218,6 +218,9 @@ fn run_local(c: &crate::config::tet_repair::TetRepairParams, started: Instant, p
     prm.curve_max = c.curve_max.unwrap_or(prm.surface_tol);
     prm.boundary_tol = c.boundary_tol.unwrap_or(prm.surface_tol);
     prm.surface_swap = c.surface_swap;
+    prm.fold_deg = c.fold_angle.unwrap_or(0.0);
+    prm.fold_factor = c.fold_factor.unwrap_or(prm.fold_factor);
+    prm.fold_tol = c.fold_tol.unwrap_or(prm.boundary_tol);
     prm.slide_boundary = match c.boundary.as_str() {
         "hold" => false,
         "slide" => true,

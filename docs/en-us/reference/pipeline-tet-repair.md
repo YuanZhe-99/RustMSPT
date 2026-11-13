@@ -26,8 +26,8 @@ its configuration (`src/config/tet_repair.rs`). The `.npy` I/O is `state-map`'s
 | `cell_score` | `src/geometry/tet_repair.rs` | The score: aspect ratio, raised under a dihedral or height threshold. |
 | `nelder_mead` | `src/geometry/tet_repair.rs:136` | scipy's non-adaptive Nelder-Mead. |
 | `repair` | `src/geometry/tet_repair.rs` | The whole rule: padding, flips, collapses and moves, the joint pass. |
-| `TetRepairParams` | `src/config/tet_repair.rs:9` | The `tet_repair` YAML block. |
-| `TetRepairConfig` | `src/config/tet_repair.rs:45` | The document. |
+| `TetRepairParams` | `src/config/tet_repair.rs:33` | The `tet_repair` YAML block. |
+| `TetRepairConfig` | `src/config/tet_repair.rs:210` | The document. |
 | `run_smooth` | `src/pipeline/tet_repair.rs` | `mode: smooth`: the smooth-first repair (`geometry::tet_smooth`, see [geometry-tet-smooth.md](geometry-tet-smooth.md)) and its outputs. |
 | `SMOOTH_METHOD_VERSION` | `src/pipeline/tet_repair.rs` | `tet-repair-smooth-v1`. |
 | `run_local` | `src/pipeline/tet_repair.rs` | `mode: local`: the local repair (`geometry::tet_local`, see [geometry-tet-local.md](geometry-tet-local.md)) and its outputs. |

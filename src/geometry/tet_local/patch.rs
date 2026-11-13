@@ -118,6 +118,10 @@ pub struct LocalPatch {
     pub closed: Vec<[u32; 3]>,
     // matrix thickness at the node (inf away from a thin film); a cell's height target is min(min_height, HEIGHT_SHARE x the smallest of its nodes)
     pub gap: Vec<f64>,
+    // node on a fold of a free face (an edge whose two free faces differ by more than the fold angle); empty: none
+    pub fold: Vec<bool>,
+    // factor (<= 1) on q of a matrix cell at a fold node away from thin films: such a cell passes at AR <= factor x limit, dihedral >= min / factor, height >= min / factor
+    pub strict: f64,
     // node added by a split of this clean-up: never collapsed away (a refinement must not be undone one node at a time)
     pub keep: Vec<bool>,
     // region whose cells get the thin-film height target (the matrix); i64::MAX: none
@@ -145,6 +149,8 @@ impl LocalPatch {
             bnd: vec![false; x.len()],
             closed: Vec::new(),
             gap: vec![f64::INFINITY; x.len()],
+            fold: vec![false; x.len()],
+            strict: 1.0,
             keep: vec![false; x.len()],
             film: i64::MAX,
             crit: None,
@@ -221,9 +227,19 @@ impl LocalPatch {
         match self.crit {
             Some(mut c) => {
                 c.min_height = self.height_target(t, r, c.min_height);
-                quality_q(&self.pts(t), Some(&c))
+                self.strict_of(t, r) * quality_q(&self.pts(t), Some(&c))
             }
             None => quality_q(&self.pts(t), None),
+        }
+    }
+
+    // AI-FUNC-SUMMARY: Factor on the thresholds of a cell of region r: `strict` for a matrix cell with a node on a free-face fold and no node in a thin film, else 1; returns f64; side effects: none.
+    #[inline]
+    pub fn strict_of(&self, t: &[u32; 4], r: i64) -> f64 {
+        if self.strict < 1.0 && r == self.film && t.iter().any(|&n| self.fold[n as usize]) && t.iter().all(|&n| self.gap[n as usize].is_infinite()) {
+            self.strict
+        } else {
+            1.0
         }
     }
 
@@ -478,6 +494,7 @@ impl LocalPatch {
         self.wall.push(!pairs.is_empty());
         self.bnd.push(pairs.iter().any(|q| q.0 == VOID || q.1 == VOID));
         self.gap.push(if pairs.is_empty() { f64::INFINITY } else { self.gap[u as usize].min(self.gap[v as usize]) });
+        self.fold.push(self.fold[u as usize] && self.fold[v as usize] && self.bnd[w as usize]);
         for i in around {
             let (t, r) = (self.tets[i as usize], self.reg[i as usize]);
             self.kill(i);

@@ -37,6 +37,12 @@ pub struct LocalRepairParams {
     pub curve_max: f64,
     pub boundary_tol: f64,
     pub surface_swap: bool,
+    // free-face fold guard: an edge whose two free faces differ by more than fold_deg marks its nodes (0: off) ...
+    pub fold_deg: f64,
+    // ... and a matrix cell at such a node (away from thin films) must pass the thresholds tightened by fold_factor (< 1)
+    pub fold_factor: f64,
+    // ... and free triangles at a fold may leave the reference surface by fold_tol (when larger than boundary_tol)
+    pub fold_tol: f64,
 }
 
 impl LocalRepairParams {
@@ -58,6 +64,9 @@ impl LocalRepairParams {
             curve_max: 0.0002,
             boundary_tol: 0.0002,
             surface_swap: false,
+            fold_deg: 0.0,
+            fold_factor: 0.6,
+            fold_tol: 0.0,
         }
     }
 
@@ -67,6 +76,8 @@ impl LocalRepairParams {
         c.tol_wall = self.surface_tol;
         c.tol_free = self.boundary_tol;
         c.surface_swap = self.surface_swap;
+        c.fold_factor = if self.fold_deg > 0.0 { self.fold_factor } else { 1.0 };
+        c.tol_fold = if self.fold_deg > 0.0 { self.fold_tol } else { 0.0 };
         c.seconds = self.patch_seconds;
         c.max_growth = self.max_growth;
         c.matrix = self.matrix_density;
@@ -79,6 +90,8 @@ impl LocalRepairParams {
 pub struct MeshSummary {
     pub cells: usize,
     pub bad: usize,
+    // cells that pass the plain thresholds and are bad only by the tightened ones at a free-face fold (counted in bad)
+    pub fold_guard: usize,
     // cells below min_height only because the film they sit in is thinner (not counted in bad)
     pub thin_film: usize,
     pub over_limit: usize,
@@ -160,13 +173,23 @@ pub fn bad_cell(e: &Exact, lim: &Limits) -> bool {
 
 // AI-FUNC-SUMMARY: bad_cell, for a matrix cell (`film`) with the height threshold lowered to HEIGHT_SHARE x the matrix thickness at the cell's nodes (a cell in a film thinner than min_height cannot reach it); returns bool; side effects: none.
 #[inline]
-fn bad_at(e: &Exact, c: &[u32; 4], film: bool, gap: &[f64], lim: &Limits) -> bool {
+fn bad_at(e: &Exact, c: &[u32; 4], film: bool, gap: &[f64], fold: &Fold, lim: &Limits) -> bool {
     if !film {
         return bad_cell(e, lim);
     }
     let g = gap[c[0] as usize].min(gap[c[1] as usize]).min(gap[c[2] as usize]).min(gap[c[3] as usize]);
+    if fold.factor < 1.0 && g.is_infinite() && c.iter().any(|&n| fold.node[n as usize]) {
+        let s = fold.factor;
+        return bad_cell(e, &Limits { limit: s * lim.limit, min_dihedral: lim.min_dihedral / s, min_height: lim.min_height / s });
+    }
     let l = Limits { limit: lim.limit, min_dihedral: lim.min_dihedral, min_height: lim.min_height.min(patch::HEIGHT_SHARE * g) };
     bad_cell(e, &l)
+}
+
+// AI-FUNC-SUMMARY: The free-face fold guard: per node whether it lies on a fold, and the factor on the thresholds of matrix cells there (1: off); carries no behaviour.
+struct Fold {
+    node: Vec<bool>,
+    factor: f64,
 }
 
 // AI-FUNC-SUMMARY: Exact criteria of every cell, in cell order (parallel); returns Vec<Exact>; side effects: none.
@@ -175,11 +198,12 @@ fn all_exact(x: &[[f64; 3]], t: &[[u32; 4]]) -> Vec<Exact> {
 }
 
 // AI-FUNC-SUMMARY: Whole-mesh summary from the per-cell criteria; returns MeshSummary; side effects: none.
-fn summary(q: &[Exact], t: &[[u32; 4]], d: &[i64], gap: &[f64], prm: &LocalRepairParams) -> MeshSummary {
-    let mut s = MeshSummary { cells: q.len(), bad: 0, thin_film: 0, over_limit: 0, dihedral_under: 0, inverted: 0, over_ceiling: 0, ar_max: 0.0, dihedral_min: f64::INFINITY, height_min: f64::INFINITY };
+fn summary(q: &[Exact], t: &[[u32; 4]], d: &[i64], gap: &[f64], fold: &Fold, prm: &LocalRepairParams) -> MeshSummary {
+    let mut s = MeshSummary { cells: q.len(), bad: 0, fold_guard: 0, thin_film: 0, over_limit: 0, dihedral_under: 0, inverted: 0, over_ceiling: 0, ar_max: 0.0, dihedral_min: f64::INFINITY, height_min: f64::INFINITY };
     for ((e, c), r) in q.iter().zip(t).zip(d) {
-        let b = bad_at(e, c, *r == prm.matrix_density, gap, &prm.lim);
+        let b = bad_at(e, c, *r == prm.matrix_density, gap, fold, &prm.lim);
         s.bad += usize::from(b);
+        s.fold_guard += usize::from(b && !bad_cell(e, &prm.lim));
         s.thin_film += usize::from(!b && bad_cell(e, &prm.lim));
         s.over_limit += usize::from(e.v > 0.0 && e.ar > prm.lim.limit);
         s.dihedral_under += usize::from(e.v > 0.0 && prm.lim.min_dihedral > 0.0 && e.dmin < prm.lim.min_dihedral);
@@ -311,7 +335,7 @@ struct Job {
 // Side effects: None.
 // Notes: A patch's fixed nodes are its nodes that also belong to a cell outside it, and the held nodes.
 #[allow(clippy::too_many_arguments)]
-fn choose_patches(x: &[[f64; 3]], t: &[[u32; 4]], density: &[i64], hold: &[bool], bad: &[bool], elig: &[u32], prm: &LocalRepairParams, refs: &RefSurface, on_free: &[bool], gap: &[f64]) -> Vec<Job> {
+fn choose_patches(x: &[[f64; 3]], t: &[[u32; 4]], density: &[i64], hold: &[bool], bad: &[bool], elig: &[u32], prm: &LocalRepairParams, refs: &RefSurface, on_free: &[bool], gap: &[f64], fold: &Fold) -> Vec<Job> {
     let r = prm.radius;
     let cen = |c: u32| {
         let p = pts(x, &t[c as usize]);
@@ -393,7 +417,7 @@ fn choose_patches(x: &[[f64; 3]], t: &[[u32; 4]], density: &[i64], hold: &[bool]
                 hi[d] = hi[d].max(x[n as usize][d] + 0.05 * r);
             }
         }
-        let surf = PatchSurface { refs: refs.subset(&lo, &hi), bnd: nodes.iter().map(|&n| on_free[n as usize]).collect(), closed, gap: nodes.iter().map(|&n| gap[n as usize]).collect() };
+        let surf = PatchSurface { refs: refs.subset(&lo, &hi), bnd: nodes.iter().map(|&n| on_free[n as usize]).collect(), closed, gap: nodes.iter().map(|&n| gap[n as usize]).collect(), fold: if fold.factor < 1.0 { nodes.iter().map(|&n| fold.node[n as usize]).collect() } else { Vec::new() } };
         jobs.push(Job {
             surf,
             x: nodes.iter().map(|&n| x[n as usize]).collect(),
@@ -439,12 +463,14 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
     let x0: Vec<[f64; 3]> = points.as_chunks::<3>().0.to_vec();
     let t_in: Vec<[u32; 4]> = tets.as_chunks::<4>().0.to_vec();
     let (boundary_in, _, on_boundary) = face_counts(&sorted_faces(&t_in), n_in);
-    let (refs, mut on_free) = RefSurface::build(&x0, &t_in, density, prm.matrix_density, prm.feature_deg, prm.curve_max, prm.curve_max.max(prm.boundary_tol));
+    let (mut refs, mut on_free) = RefSurface::build(&x0, &t_in, density, prm.matrix_density, prm.feature_deg, prm.curve_max, prm.curve_max.max(prm.boundary_tol));
     let mut gap = if prm.lim.min_height > 0.0 { refs.node_gaps(n_in, 4.0 * prm.lim.min_height) } else { vec![f64::INFINITY; n_in] };
+    let mut fold = Fold { node: refs.fold_nodes(n_in, prm.fold_deg), factor: if prm.fold_deg > 0.0 { prm.fold_factor.clamp(0.05, 1.0) } else { 1.0 } };
+    refs.set_folds(&fold.node);
     let mut hold: Vec<bool> = (0..n_in).map(|i| (on_boundary[i] && !prm.slide_boundary) || fixed[i]).collect();
     let held_nodes = hold.iter().filter(|&&h| h).count();
     let q0 = all_exact(&x0, &t_in);
-    let before = summary(&q0, &t_in, density, &gap, prm);
+    let before = summary(&q0, &t_in, density, &gap, &fold, prm);
     let volume_before = volumes(&q0, density);
     let clean = prm.clean();
 
@@ -456,7 +482,7 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
     let mut stop = format!("max_rounds ({})", prm.max_rounds);
     for rnd in 1..=prm.max_rounds {
         let q = all_exact(&x, &t);
-        let bad: Vec<bool> = q.iter().zip(&t).zip(&d).map(|((e, c), r)| bad_at(e, c, *r == prm.matrix_density, &gap, &prm.lim) && !c.iter().all(|&n| hold[n as usize])).collect();
+        let bad: Vec<bool> = q.iter().zip(&t).zip(&d).map(|((e, c), r)| bad_at(e, c, *r == prm.matrix_density, &gap, &fold, &prm.lim) && !c.iter().all(|&n| hold[n as usize])).collect();
         let n_bad = bad.iter().filter(|&&b| b).count();
         let half2 = (0.5 * prm.radius).powi(2);
         let elig: Vec<u32> = (0..t.len())
@@ -475,7 +501,7 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
             eprintln!("[tet-repair local] round {rnd}: {stop}");
             break;
         }
-        let jobs = choose_patches(&x, &t, &d, &hold, &bad, &elig, prm, &refs, &on_free, &gap);
+        let jobs = choose_patches(&x, &t, &d, &hold, &bad, &elig, prm, &refs, &on_free, &gap, &fold);
         let patch_cells: usize = jobs.iter().map(|j| j.cells.len()).sum();
         eprintln!("[tet-repair local] round {rnd}: {n_bad} bad cells ({} can seed), {} patches, {patch_cells} cells in them", elig.len(), jobs.len());
         let results: Vec<_> = jobs.par_iter().map(|j| clean_patch(&j.x, &j.t, &j.reg, &j.fixed, &j.surf, &clean)).collect();
@@ -506,11 +532,12 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
             hold.resize(x.len(), false);
             on_free.extend_from_slice(&info.new_free_nodes);
             gap.extend_from_slice(&info.new_gaps);
+            fold.node.extend_from_slice(&info.new_folds);
             let glob = |l: u32| if (l as usize) < n_loc { job.nodes[l as usize] } else { base + (l - n_loc as u32) };
             let mut bad_out = 0;
             for (c, r) in tn.iter().zip(&rn) {
                 let cg = c.map(glob);
-                bad_out += usize::from(bad_at(&exact(&pts(&xn, c)), &cg, *r == prm.matrix_density, &gap, &prm.lim));
+                bad_out += usize::from(bad_at(&exact(&pts(&xn, c)), &cg, *r == prm.matrix_density, &gap, &fold, &prm.lim));
                 new_t.push(cg);
                 new_d.push(*r);
             }
@@ -532,7 +559,7 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
         t = t2;
         d = d2;
         let qa = all_exact(&x, &t);
-        let bad_after = qa.iter().zip(&t).zip(&d).filter(|((e, c), r)| bad_at(e, c, **r == prm.matrix_density, &gap, &prm.lim) && !c.iter().all(|&n| hold[n as usize])).count();
+        let bad_after = qa.iter().zip(&t).zip(&d).filter(|((e, c), r)| bad_at(e, c, **r == prm.matrix_density, &gap, &fold, &prm.lim) && !c.iter().all(|&n| hold[n as usize])).count();
         let wall = t0.elapsed().as_secs_f64();
         eprintln!("[tet-repair local] round {rnd} done: bad cells {n_bad} -> {bad_after}; wall {wall:.1} s");
         rounds.push(RoundReport { round: rnd, bad_before: n_bad, bad_after, can_seed: elig.len(), patch_cells, patches: reports, seconds_wall: wall });
@@ -544,7 +571,7 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
     }
 
     let q1 = all_exact(&x, &t);
-    let after = summary(&q1, &t, &d, &gap, prm);
+    let after = summary(&q1, &t, &d, &gap, &fold, prm);
     let volume_after = volumes(&q1, &d);
     let (boundary, nonmanifold, _) = face_counts(&sorted_faces(&t), x.len());
     let moved: Vec<bool> = (0..x.len()).map(|i| i >= n_in || x[i] != x0[i]).collect();

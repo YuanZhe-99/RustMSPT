@@ -568,3 +568,35 @@ fn tet_repair_pipeline_runs_the_local_mode() {
     assert_eq!(read_npy(&d.join("out/is_old.npy")).unwrap().shape[0], cells.shape[0]);
     assert_eq!(pts.to_f64().unwrap()[..3], x[0]);
 }
+
+// AI-FUNC-SUMMARY: Verify the free-face fold guard: fold_nodes marks exactly the nodes on a cube's edges, the guard is off by default, and with it a matrix cell at a fold counts as bad under the tightened thresholds only.
+#[test]
+fn fold_guard_marks_fold_nodes_and_tightens_the_thresholds_there() {
+    let (n, h) = (4usize, 0.25);
+    let (x, t) = cube(n, h);
+    let reg = vec![1000i64; t.len()];
+    let (refs, on_free) = RefSurface::build(&x, &t, &reg, 1000, 30.0, 0.0002, 0.0002);
+    assert!(refs.fold_nodes(x.len(), 0.0).iter().all(|&f| !f), "off at 0 deg");
+    let fold = refs.fold_nodes(x.len(), 45.0);
+    let side = n as f64 * h;
+    for (i, p) in x.iter().enumerate() {
+        let on_planes = p.iter().filter(|&&c| c < 1e-9 || c > side - 1e-9).count();
+        assert_eq!(fold[i], on_planes >= 2, "node {i} at {p:?}: on a cube edge or not");
+        assert!(!fold[i] || on_free[i]);
+    }
+    assert!(refs.fold_nodes(x.len(), 100.0).iter().all(|&f| !f), "a 90 deg edge is not a fold over 100 deg");
+    // Kuhn cells have AR about 1.4 to 1.9: fine for limit 5, bad at a fold once the limit there is 0.2 x 5 = 1
+    let flat_x: Vec<f64> = x.iter().flatten().copied().collect();
+    let flat_t: Vec<u32> = t.iter().flatten().copied().collect();
+    let fixed = vec![false; x.len()];
+    let mut prm = LocalRepairParams::new(Limits { limit: 5.0, min_dihedral: 10.0, min_height: 0.02 });
+    prm.max_rounds = 0;
+    let plain = repair_local(&flat_x, &flat_t, &reg, &fixed, &prm).unwrap().report.before;
+    assert_eq!((plain.bad, plain.fold_guard), (0, 0));
+    prm.fold_deg = 45.0;
+    prm.fold_factor = 0.2;
+    let guarded = repair_local(&flat_x, &flat_t, &reg, &fixed, &prm).unwrap().report.before;
+    let at_fold = t.iter().filter(|c| c.iter().any(|&m| fold[m as usize])).count();
+    assert!(at_fold > 0 && at_fold < t.len());
+    assert_eq!((guarded.bad, guarded.fold_guard), (at_fold, at_fold), "every cell at a fold node, and only those");
+}

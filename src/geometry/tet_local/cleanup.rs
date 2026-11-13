@@ -25,7 +25,11 @@ pub struct CleanParams {
     pub passes: usize,
     pub tol_wall: f64,
     pub tol_free: f64,
+    // tolerance of free triangles at a fold of the free surface (<= tol_free: no extra room)
+    pub tol_fold: f64,
     pub surface_swap: bool,
+    // factor (<= 1; 1: off) on the thresholds of matrix cells at a free-face fold
+    pub fold_factor: f64,
     pub seconds: f64,
     pub max_growth: f64,
     pub matrix: i64,
@@ -49,7 +53,9 @@ impl CleanParams {
             passes: 30,
             tol_wall: 0.0002,
             tol_free: 0.0002,
+            tol_fold: 0.0,
             surface_swap: false,
+            fold_factor: 1.0,
             seconds: 600.0,
             max_growth: 6.0,
             matrix: 1000,
@@ -92,6 +98,8 @@ pub struct CleanInfo {
     pub new_free_nodes: Vec<bool>,
     #[serde(skip)]
     pub new_gaps: Vec<f64>,
+    #[serde(skip)]
+    pub new_folds: Vec<bool>,
     pub trend: Vec<PassInfo>,
     pub seconds: f64,
     pub stopped_by_time: bool,
@@ -226,9 +234,22 @@ fn dist_tris(q: &[f64; 3], tris: &[Tri]) -> f64 {
 fn geom_ok(refs: &RefSurface, old: &(Vec<Tri>, Vec<bool>), new: &(Vec<Tri>, Vec<bool>), prm: &CleanParams) -> bool {
     // a fan is of one kind (a node on both an interface and a free face is fixed); a mixed one gets the tighter tolerance
     let all_free = old.1.iter().chain(&new.1).all(|&f| f);
-    let tol = if all_free { prm.tol_free } else { prm.tol_wall.min(prm.tol_free) };
+    let mut tol = if all_free { prm.tol_free } else { prm.tol_wall.min(prm.tol_free) };
     if new.0.is_empty() || old.0.is_empty() {
         return new.0.is_empty() && old.0.is_empty();
+    }
+    if all_free && prm.tol_fold > tol && !refs.fold_pts.is_empty() {
+        // free triangles at a fold of the free surface get the fold tolerance (a kink there is the mesh's, it may be flattened)
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in old.0.iter().chain(&new.0).flatten() {
+            for d in 0..3 {
+                lo[d] = lo[d].min(q[d]);
+                hi[d] = hi[d].max(q[d]);
+            }
+        }
+        if refs.fold_in(&lo, &hi) {
+            tol = prm.tol_fold;
+        }
     }
     let d_old = deviation(refs, &old.0, &old.1);
     let d_new = deviation(refs, &new.0, &new.1);
@@ -490,7 +511,8 @@ pub fn region_quality(p: &LocalPatch, prm: &CleanParams) -> (usize, f64, f64, f6
         }
         let e = exact(&p.pts(t));
         let a = if e.v > 0.0 { e.ar } else { f64::INFINITY };
-        if a > 1.0 / prm.qlimit || !a.is_finite() || (prm.min_dihedral > 0.0 && e.dmin < prm.min_dihedral) || (prm.min_height > 0.0 && e.h < p.height_target(t, p.reg[i], prm.min_height)) {
+        let s = p.strict_of(t, p.reg[i]);
+        if a > s / prm.qlimit || !a.is_finite() || (prm.min_dihedral > 0.0 && s * e.dmin < prm.min_dihedral) || (prm.min_height > 0.0 && s * e.h < p.height_target(t, p.reg[i], prm.min_height)) {
             over += 1;
         }
         ar = ar.max(a);
@@ -519,6 +541,8 @@ pub struct PatchSurface {
     pub bnd: Vec<bool>,
     pub closed: Vec<[u32; 3]>,
     pub gap: Vec<f64>,
+    // per node: on a fold of a free face (empty: none)
+    pub fold: Vec<bool>,
 }
 
 impl PatchSurface {
@@ -526,7 +550,7 @@ impl PatchSurface {
     pub fn closed_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], matrix: i64) -> Self {
         let (all, _) = RefSurface::build(x, tets, reg, matrix, 30.0, 0.0002, 0.0002);
         let refs = RefSurface::new(all.tris.into_iter().filter(|t| !t.free).collect());
-        PatchSurface { refs, bnd: vec![false; x.len()], closed: Vec::new(), gap: vec![f64::INFINITY; x.len()] }
+        PatchSurface { refs, bnd: vec![false; x.len()], closed: Vec::new(), gap: vec![f64::INFINITY; x.len()], fold: Vec::new() }
     }
 }
 
@@ -538,6 +562,7 @@ fn drop_unused(p: LocalPatch, n_in: usize) -> LocalPatch {
     q.ops = p.ops;
     q.closed = p.closed.clone();
     q.film = p.film;
+    q.strict = p.strict;
     for n in 0..p.x.len() {
         if n < n_in || !p.n2t[n].is_empty() {
             map[n] = q.x.len() as u32;
@@ -547,6 +572,7 @@ fn drop_unused(p: LocalPatch, n_in: usize) -> LocalPatch {
             q.wall.push(p.wall[n]);
             q.bnd.push(p.bnd[n]);
             q.gap.push(p.gap[n]);
+            q.fold.push(p.fold[n]);
             q.keep.push(p.keep[n]);
         }
     }
@@ -618,6 +644,10 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
     p.closed = surf.closed.clone();
     p.closed.sort_unstable();
     p.gap = surf.gap.clone();
+    if surf.fold.len() == x.len() {
+        p.fold = surf.fold.clone();
+        p.strict = prm.fold_factor.clamp(0.05, 1.0);
+    }
     p.film = prm.matrix;
     let refs = &surf.refs;
     let n_in = tets.len();
@@ -762,6 +792,7 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
         wall_nodes,
         new_free_nodes: p.bnd[x.len()..].to_vec(),
         new_gaps: p.gap[x.len()..].to_vec(),
+        new_folds: p.fold[x.len()..].to_vec(),
         interface_nodes_fixed: seam_fixed,
         trend,
         seconds: t0.elapsed().as_secs_f64(),

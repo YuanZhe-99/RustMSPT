@@ -18,8 +18,8 @@
 | `aspect_ratio` | `src/geometry/tet_repair.rs:95` | 单个单元的 YAFEQ 长宽比和有向体积。 |
 | `nelder_mead` | `src/geometry/tet_repair.rs:136` | scipy 的非自适应 Nelder-Mead。 |
 | `repair` | `src/geometry/tet_repair.rs` | 整套规则：填充区、翻转、塌缩与移动、联动修复。 |
-| `TetRepairParams` | `src/config/tet_repair.rs:9` | YAML 中的 `tet_repair` 块。 |
-| `TetRepairConfig` | `src/config/tet_repair.rs:45` | 整个文档。 |
+| `TetRepairParams` | `src/config/tet_repair.rs:33` | YAML 中的 `tet_repair` 块。 |
+| `TetRepairConfig` | `src/config/tet_repair.rs:210` | 整个文档。 |
 | `min_dihedral` | `src/geometry/tet_repair.rs` | 单个单元的最小二面角（度）。 |
 | `min_height` | `src/geometry/tet_repair.rs` | 单个单元的最小高度（三倍体积除以最大面）。 |
 | `cell_score` | `src/geometry/tet_repair.rs` | 得分：长宽比，违反二面角或高度阈值时提高。 |

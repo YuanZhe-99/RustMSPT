@@ -99,6 +99,8 @@ pub struct RefSurface {
     pub tris: Vec<RefTri>,
     lo: Vec<[f64; 3]>,
     hi: Vec<[f64; 3]>,
+    // input positions of the free-face fold nodes (set_folds; empty: no fold guard)
+    pub fold_pts: Vec<[f64; 3]>,
 }
 
 // AI-FUNC-SUMMARY: Box of three points; returns (lo, hi); side effects: none.
@@ -117,7 +119,20 @@ impl RefSurface {
     // AI-FUNC-SUMMARY: Wrap triangles and compute their boxes; returns RefSurface; side effects: none.
     pub fn new(tris: Vec<RefTri>) -> Self {
         let (lo, hi) = tris.iter().map(|t| tri_box(&t.p)).unzip();
-        RefSurface { tris, lo, hi }
+        RefSurface { tris, lo, hi, fold_pts: Vec::new() }
+    }
+
+    // AI-FUNC-SUMMARY: Remember the positions of the flagged free-face nodes as fold points (each once, in node order); returns nothing; side effects: replaces fold_pts.
+    pub fn set_folds(&mut self, fold: &[bool]) {
+        let mut v: Vec<(u32, [f64; 3])> = self.tris.iter().filter(|t| t.free).flat_map(|t| (0..3).map(move |i| (t.id[i], t.p[i]))).filter(|e| fold[e.0 as usize]).collect();
+        v.sort_unstable_by_key(|e| e.0);
+        v.dedup_by_key(|e| e.0);
+        self.fold_pts = v.into_iter().map(|e| e.1).collect();
+    }
+
+    // AI-FUNC-SUMMARY: Whether a fold point lies in the box [lo, hi]; returns bool; side effects: none.
+    pub fn fold_in(&self, lo: &[f64; 3], hi: &[f64; 3]) -> bool {
+        self.fold_pts.iter().any(|p| (0..3).all(|d| p[d] >= lo[d] && p[d] <= hi[d]))
     }
 
     // AI-FUNC-SUMMARY: Number of reference triangles; returns usize; side effects: none.
@@ -235,7 +250,9 @@ impl RefSurface {
             .filter(|&k| (0..3).all(|d| self.hi[k][d] >= lo[d] && self.lo[k][d] <= hi[d]))
             .map(|k| self.tris[k].clone())
             .collect();
-        RefSurface::new(keep)
+        let mut s = RefSurface::new(keep);
+        s.fold_pts = self.fold_pts.iter().filter(|p| (0..3).all(|d| p[d] >= lo[d] && p[d] <= hi[d])).copied().collect();
+        s
     }
 
     // AI-FUNC-SUMMARY:
@@ -285,6 +302,32 @@ impl RefSurface {
     // Returns: per node the thickness (inf when no facing triangle within `reach`, or the node is not on the surface).
     // Side effects: None. Deterministic (parallel over nodes, each independent).
     // Notes: A triangle b faces node a when their into-matrix normals oppose (dot < -0.5) and b lies ahead of a along a's into-matrix normal.
+    // AI-FUNC-SUMMARY: Per node whether it lies on a fold of the free surface: an end of an edge whose two free reference triangles' normals differ by more than fold_deg (a notch or a ridge); all false for fold_deg <= 0; returns Vec<bool>; side effects: none.
+    pub fn fold_nodes(&self, n_nodes: usize, fold_deg: f64) -> Vec<bool> {
+        let mut fold = vec![false; n_nodes];
+        if !(fold_deg > 0.0) {
+            return fold;
+        }
+        let mut e: Vec<([u32; 2], u32)> = Vec::new();
+        for (i, t) in self.tris.iter().enumerate() {
+            if t.free {
+                for k in 0..3 {
+                    let (a, b) = (t.id[k], t.id[(k + 1) % 3]);
+                    e.push(([a.min(b), a.max(b)], i as u32));
+                }
+            }
+        }
+        e.sort_unstable();
+        let cosf = fold_deg.to_radians().cos();
+        for w in e.windows(2) {
+            if w[0].0 == w[1].0 && dot(&self.tris[w[0].1 as usize].fnorm, &self.tris[w[1].1 as usize].fnorm) < cosf {
+                fold[w[0].0[0] as usize] = true;
+                fold[w[0].0[1] as usize] = true;
+            }
+        }
+        fold
+    }
+
     pub fn node_gaps(&self, n_nodes: usize, reach: f64) -> Vec<f64> {
         let mut m = vec![[0.0f64; 3]; n_nodes];
         let mut pos = vec![[0.0f64; 3]; n_nodes];

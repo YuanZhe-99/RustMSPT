@@ -112,6 +112,15 @@ pub struct TetRepairParams {
     pub surface_swap: bool,
     #[serde(default = "default_feature_angle")]
     pub feature_angle: f64,
+    // local mode, free-face fold guard (off when fold_angle is absent or 0): matrix cells at a node of a free-surface edge whose two faces
+    // differ by more than fold_angle (deg) must pass the thresholds tightened by fold_factor (default 0.6: AR <= 0.6 x limit, dihedral and
+    // height >= threshold / 0.6), and free triangles there may leave the reference surface by fold_tol (default boundary_tol)
+    #[serde(default)]
+    pub fold_angle: Option<f64>,
+    #[serde(default)]
+    pub fold_factor: Option<f64>,
+    #[serde(default)]
+    pub fold_tol: Option<f64>,
     #[serde(default = "default_boundary")]
     pub boundary: String,
 }
