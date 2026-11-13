@@ -26,7 +26,9 @@ use serde::Deserialize;
 //   Local mode v2 keeps interfaces and free faces on a reference surface of the input: `local_surface_tol` (0.0002, how far an
 //   interface may leave it), `boundary_tol` (default local_surface_tol, the same for free faces), `curve_max` (default
 //   local_surface_tol, largest bulge of the smooth patch over a flat reference triangle), `feature_angle` (30 deg) and `boundary`
-//   ("hold": free-face nodes are held; "slide": those not in `fixed` slide on the free reference surface).
+//   ("hold": free-face nodes are held; "slide": those not in `fixed` slide on the free reference surface). `surface_swap`
+//   (default false) also swaps surface edges of bad cells when the two new surface triangles keep the geometry; on the two
+//   pore8 restart meshes it left more bad cells (28 -> 111, 31 -> 41), so it is off.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TetRepairParams {
     pub points: String,
@@ -106,6 +108,8 @@ pub struct TetRepairParams {
     pub curve_max: Option<f64>,
     #[serde(default)]
     pub boundary_tol: Option<f64>,
+    #[serde(default = "default_surface_swap")]
+    pub surface_swap: bool,
     #[serde(default = "default_feature_angle")]
     pub feature_angle: f64,
     #[serde(default = "default_boundary")]
@@ -196,4 +200,9 @@ fn default_sweeps() -> usize {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TetRepairConfig {
     pub tet_repair: TetRepairParams,
+}
+
+// AI-FUNC-SUMMARY: Default local-mode surface edge swap switch; returns false (measured 2026-11-12 on two real meshes: more bad cells with it than without); side effects: none.
+fn default_surface_swap() -> bool {
+    false
 }

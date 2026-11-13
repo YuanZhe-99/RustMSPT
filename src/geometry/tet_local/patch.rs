@@ -28,6 +28,8 @@ pub struct Ops {
     pub collapse: usize,
     pub flip: usize,
     pub smooth: usize,
+    // surface edge swaps (also counted in flip)
+    pub swap: usize,
 }
 
 // AI-FUNC-SUMMARY:
@@ -680,6 +682,150 @@ impl LocalPatch {
         }
         let r = self.reg[ids[0] as usize];
         self.swap(&ids, &[[u, v, a, b], [u, v, b, c], [u, v, c, a]], r)
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Swap a surface edge u-v (an edge of a region interface or of the free surface, with two surface triangles u-v-a and u-v-b):
+    //   the cells round it are replaced, region by region, by cells round the new surface edge a-b, so the surface triangles become a-b-u and a-b-v.
+    // Inputs: the edge; check(patch after the swap, a, b) decides (geometry of the new surface triangles).
+    // Returns: true when done.
+    // Side effects: On success replaces the cells round the edge; otherwise the patch is exactly as before (ids included).
+    // Notes: Refused when both ends are fixed, the edge is not in exactly one kind of surface, a-b is an edge already, a region has one cell or more
+    //   than three round the edge, a new cell is not positive or exists already, or the worst q of the cells does not rise. No node moves;
+    //   each region's volume changes by the volume between the old and the new pair of triangles (zero for a flat pair).
+    pub fn surface_swap<F: FnMut(&LocalPatch, u32, u32) -> bool>(&mut self, u: u32, v: u32, mut check: F) -> bool {
+        if self.fix[u as usize] && self.fix[v as usize] {
+            return false;
+        }
+        if self.face_pairs(u, v).len() != 1 {
+            return false;
+        }
+        let ids = self.around(u, v);
+        // third nodes of the faces at the edge, with the regions on them
+        let mut by: Vec<(u32, i64)> = Vec::new();
+        for &i in &ids {
+            for &w in &self.tets[i as usize] {
+                if w != u && w != v {
+                    by.push((w, self.reg[i as usize]));
+                }
+            }
+        }
+        by.sort_unstable();
+        let mut ends: Vec<u32> = Vec::new();
+        let mut k = 0;
+        while k < by.len() {
+            let mut e = k;
+            while e < by.len() && by[e].0 == by[k].0 {
+                e += 1;
+            }
+            if (e - k == 2 && by[k].1 != by[k + 1].1) || (e - k == 1 && self.is_free(&[u, v, by[k].0])) {
+                ends.push(by[k].0);
+            } else if e - k != 2 {
+                return false;
+            }
+            k = e;
+        }
+        if ends.len() != 2 {
+            return false;
+        }
+        let (a, b) = (ends[0], ends[1]);
+        if self.has_edge(a, b) {
+            return false;
+        }
+        let mut regs: Vec<i64> = ids.iter().map(|&i| self.reg[i as usize]).collect();
+        regs.sort_unstable();
+        regs.dedup();
+        let mut qo = f64::INFINITY;
+        let mut new: Vec<([u32; 4], i64)> = Vec::new();
+        for &r in &regs {
+            let sector: Vec<u32> = ids.iter().copied().filter(|&i| self.reg[i as usize] == r).collect();
+            if sector.len() < 2 || sector.len() > 3 {
+                return false;
+            }
+            let mut left: Vec<[u32; 2]> = Vec::new();
+            for &i in &sector {
+                let t = self.tets[i as usize];
+                qo = qo.min(self.q(&t, r));
+                let o: Vec<u32> = t.iter().copied().filter(|&n| n != u && n != v).collect();
+                left.push([o[0], o[1]]);
+            }
+            // the ring from a to b through this region
+            let mut ring = vec![a];
+            while !left.is_empty() {
+                let last = *ring.last().unwrap();
+                let Some(j) = left.iter().position(|q| q.contains(&last)) else {
+                    return false;
+                };
+                let nxt = left.remove(j);
+                ring.push(if nxt[1] == last { nxt[0] } else { nxt[1] });
+            }
+            if *ring.last().unwrap() != b {
+                return false;
+            }
+            let tris: Vec<Vec<[u32; 3]>> = if ring.len() == 3 {
+                vec![vec![[ring[0], ring[1], ring[2]]]]
+            } else {
+                vec![vec![[ring[0], ring[1], ring[2]], [ring[0], ring[2], ring[3]]], vec![[ring[0], ring[1], ring[3]], [ring[1], ring[2], ring[3]]]]
+            };
+            // the better of the (at most two) ways to fill the ring
+            let mut best: Option<(f64, Vec<[u32; 4]>)> = None;
+            for opt in &tris {
+                let mut cells = Vec::new();
+                let mut q = f64::INFINITY;
+                let mut ok = true;
+                for g in opt {
+                    for apex in [u, v] {
+                        let mut t = [g[0], g[1], g[2], apex];
+                        if self.vol(&t) < 0.0 {
+                            t.swap(0, 1);
+                        }
+                        let vol = self.vol(&t);
+                        if !(vol > 0.0) {
+                            ok = false;
+                        }
+                        q = q.min(self.q(&t, r));
+                        cells.push(t);
+                    }
+                }
+                if ok && best.as_ref().is_none_or(|b| q > b.0) {
+                    best = Some((q, cells));
+                }
+            }
+            let Some((_, cells)) = best else {
+                return false;
+            };
+            new.extend(cells.into_iter().map(|t| (t, r)));
+        }
+        let mut qn = f64::INFINITY;
+        for (t, r) in &new {
+            qn = qn.min(self.q(t, *r));
+        }
+        if !(qn > qo) {
+            return false;
+        }
+        for (t, _) in &new {
+            let key_t = key(t);
+            if self.n2t[t[0] as usize].iter().any(|i| !ids.contains(i) && key(&self.tets[*i as usize]) == key_t) {
+                return false;
+            }
+        }
+        for &i in &ids {
+            self.kill(i);
+        }
+        let mark = self.tets.len();
+        for (t, r) in &new {
+            self.add(*t, *r);
+        }
+        if !check(self, a, b) {
+            self.rollback(mark);
+            for &i in &ids {
+                self.revive(i);
+            }
+            return false;
+        }
+        self.ops.flip += 1;
+        self.ops.swap += 1;
+        true
     }
 
     // AI-FUNC-SUMMARY: Positions, live cells in id order and their regions; returns (Vec<[f64; 3]>, Vec<[u32; 4]>, Vec<i64>); side effects: none.

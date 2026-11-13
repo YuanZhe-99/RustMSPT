@@ -25,6 +25,7 @@ pub struct CleanParams {
     pub passes: usize,
     pub tol_wall: f64,
     pub tol_free: f64,
+    pub surface_swap: bool,
     pub seconds: f64,
     pub max_growth: f64,
     pub matrix: i64,
@@ -48,6 +49,7 @@ impl CleanParams {
             passes: 30,
             tol_wall: 0.0002,
             tol_free: 0.0002,
+            surface_swap: false,
             seconds: 600.0,
             max_growth: 6.0,
             matrix: 1000,
@@ -79,6 +81,7 @@ pub struct CleanInfo {
     pub flips: usize,
     pub splits: usize,
     pub smooth_moves: usize,
+    pub surface_swaps: usize,
     pub h0: f64,
     pub cells_in: usize,
     pub cells_out: usize,
@@ -331,6 +334,26 @@ fn check(p: &LocalPatch, moved: &[u32], qold: (f64, f64), prm: &CleanParams, imp
         }
     }
     true
+}
+
+// AI-FUNC-SUMMARY: Try the surface edge swap u-v (LocalPatch::surface_swap) and keep it only when the two new surface triangles form manifold fans and keep the geometry (geom_ok against the two old ones); returns true when done; side effects: edits the patch on success.
+fn try_surface_swap(p: &mut LocalPatch, u: u32, v: u32, prm: &CleanParams, refs: &RefSurface) -> bool {
+    if !(p.wall[u as usize] && p.wall[v as usize]) {
+        return false;
+    }
+    let on = |p: &LocalPatch, x: u32, y: u32| -> (Vec<Tri>, Vec<bool>) {
+        let (g, f, _) = p.fan(&[x], prm.matrix);
+        let keep: Vec<usize> = (0..g.len()).filter(|&k| g[k].contains(&y)).collect();
+        (keep.iter().map(|&k| [p.x[g[k][0] as usize], p.x[g[k][1] as usize], p.x[g[k][2] as usize]]).collect(), keep.iter().map(|&k| f[k]).collect())
+    };
+    let old = on(p, u, v);
+    if old.0.len() != 2 {
+        return false;
+    }
+    p.surface_swap(u, v, |q, a, b| {
+        let new = on(q, a, b);
+        new.0.len() == 2 && q.fan(&[u, v, a, b], prm.matrix).2 && geom_ok(refs, &old, &new, prm)
+    })
 }
 
 // AI-FUNC-SUMMARY: Try the collapse a -> b with the quality, topology and geometry checks of `check`; returns true when done; side effects: edits the patch on success.
@@ -650,7 +673,8 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
             let t = p.tets[i as usize];
             let _ = EDGES.iter().any(|e| p.flip32(t[e[0]], t[e[1]]))
                 || LFACES.iter().any(|f| p.flip23(t[f[0]], t[f[1]], t[f[2]]))
-                || EDGES.iter().any(|e| p.flip44(t[e[0]], t[e[1]]));
+                || EDGES.iter().any(|e| p.flip44(t[e[0]], t[e[1]]))
+                || (prm.surface_swap && EDGES.iter().any(|e| try_surface_swap(&mut p, t[e[0]], t[e[1]], prm, refs)));
         }
         smooth(&mut p, refs, prm, &dirs);
         let now = region_quality(&p, prm);
@@ -730,6 +754,7 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
         flips: ops.flip,
         splits: ops.split,
         smooth_moves: ops.smooth,
+        surface_swaps: ops.swap,
         h0,
         cells_in: n_in,
         cells_out: to.len(),

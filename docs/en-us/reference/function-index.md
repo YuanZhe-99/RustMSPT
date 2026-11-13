@@ -1173,93 +1173,93 @@ From [geometry-tet-local.md](geometry-tet-local.md).
 | Item | Module | Source | Summary |
 |---|---|---|---|
 | `LocalRepairParams` | Tet local repair | `src/geometry/tet_local/mod.rs:24` | Parameters of the local repair: thresholds, hard AR ceiling, patch radius, round / patch / time / growth caps, surface tolerance (interfaces), matrix density, feature angle, whether free-face nodes slide, largest bulge of the smooth patch, free-face tolerance. |
-| `LocalRepairParams::new` | Tet local repair | `src/geometry/tet_local/mod.rs:43` | Defaults for the given thresholds (ceiling 2 x limit, radius 0.5, 12 rounds, 64 patches a round, 600 s a patch, 5400 s in all, growth 6, surface / free-face tolerance and largest patch bulge 0.0002, matrix density 1000, feature angle 30 deg, free-face nodes held). |
-| `LocalRepairParams::clean` | Tet local repair | `src/geometry/tet_local/mod.rs:63` | The clean-up parameters of one patch that follow from these. |
-| `MeshSummary` | Tet local repair | `src/geometry/tet_local/mod.rs:76` | Whole-mesh numbers: cells, bad, inverted, cells over the hard ceiling (or inverted), and AR max / dihedral min / height min over the positive cells. |
-| `PatchReport` | Tet local repair | `src/geometry/tet_local/mod.rs:92` | One patch as reported: name, centre, cells and bad cells in and out, the clean-up's info, or why it failed (the patch was then left as it was). |
-| `RoundReport` | Tet local repair | `src/geometry/tet_local/mod.rs:105` | One round as reported: bad cells (not counting cells with four held nodes) before and after, how many could seed a patch, the patches, seconds since the start. |
-| `LocalReport` | Tet local repair | `src/geometry/tet_local/mod.rs:117` | Report of the local repair: parameters, rounds, whole mesh before and after, the validity checks, volume per density, why it stopped. |
-| `LocalRepaired` | Tet local repair | `src/geometry/tet_local/mod.rs:138` | Repaired mesh (input nodes keep their rows, new nodes follow; untouched cells first in input order, then each patch's cells), per-cell old flag, and the report. |
-| `pts` | Tet local repair | `src/geometry/tet_local/mod.rs:148` | Corner positions of a cell. |
-| `bad_cell` | Tet local repair | `src/geometry/tet_local/mod.rs:154` | Whether a cell is bad for the local repair: AR over the limit, not positive, AR not finite, or below a dihedral / height threshold that is set (> 0). |
-| `bad_at` | Tet local repair | `src/geometry/tet_local/mod.rs:160` | bad_cell, for a matrix cell (`film`) with the height threshold lowered to HEIGHT_SHARE x the matrix thickness at the cell's nodes (a cell in a film thinner than min_height cannot reach it). |
-| `all_exact` | Tet local repair | `src/geometry/tet_local/mod.rs:170` | Exact criteria of every cell, in cell order (parallel). |
-| `summary` | Tet local repair | `src/geometry/tet_local/mod.rs:175` | Whole-mesh summary from the per-cell criteria. |
-| `volumes` | Tet local repair | `src/geometry/tet_local/mod.rs:197` | Signed volume per density label, summed in cell order. |
-| `sorted_faces` | Tet local repair | `src/geometry/tet_local/mod.rs:206` | The four faces of every cell as ascending node triples, sorted (parallel sort). |
-| `face_counts` | Tet local repair | `src/geometry/tet_local/mod.rs:220` | From sorted faces: (faces in one cell only, faces in more than two cells, a flag per node on a one-cell face). |
-| `Grid` | Tet local repair | `src/geometry/tet_local/mod.rs:243` | Points binned in a uniform grid of the given cell size, for ball queries. |
-| `Grid::new` | Tet local repair | `src/geometry/tet_local/mod.rs:250` | Bin the points (indices ascending inside a bin). |
-| `Grid::cell` | Tet local repair | `src/geometry/tet_local/mod.rs:260` | Grid cell of a point. |
-| `Grid::ball` | Tet local repair | `src/geometry/tet_local/mod.rs:266` | Indices of the points within r (<=) of c, ascending. |
-| `Job` | Tet local repair | `src/geometry/tet_local/mod.rs:291` | One patch cut out of the mesh: its cells and nodes (global numbers, ascending), the local arrays, the centre and the bad cells in it. |
-| `choose_patches` | Tet local repair | `src/geometry/tet_local/mod.rs:311` | Choose the patches of one round: seeds are the eligible bad cells with the most eligible bad cells within the radius, taken greedily (ties by cell index) while their patches (cells with a node within the radius of the seed's centroid) share no cell. |
-| `repair_local` | Tet local repair | `src/geometry/tet_local/mod.rs:418` | Local repair of a tet mesh (tet-repair mode: local): rounds of disjoint patches round the densest clusters of bad cells, each cleaned by local operations with its border fixed, in parallel; a later round is centred on what is left, so cells a border cut through become interior. |
+| `LocalRepairParams::new` | Tet local repair | `src/geometry/tet_local/mod.rs:44` | Defaults for the given thresholds (ceiling 2 x limit, radius 0.5, 12 rounds, 64 patches a round, 600 s a patch, 5400 s in all, growth 6, surface / free-face tolerance and largest patch bulge 0.0002, matrix density 1000, feature angle 30 deg, free-face nodes held). |
+| `LocalRepairParams::clean` | Tet local repair | `src/geometry/tet_local/mod.rs:65` | The clean-up parameters of one patch that follow from these. |
+| `MeshSummary` | Tet local repair | `src/geometry/tet_local/mod.rs:79` | Whole-mesh numbers: cells, bad, inverted, cells over the hard ceiling (or inverted), and AR max / dihedral min / height min over the positive cells. |
+| `PatchReport` | Tet local repair | `src/geometry/tet_local/mod.rs:95` | One patch as reported: name, centre, cells and bad cells in and out, the clean-up's info, or why it failed (the patch was then left as it was). |
+| `RoundReport` | Tet local repair | `src/geometry/tet_local/mod.rs:108` | One round as reported: bad cells (not counting cells with four held nodes) before and after, how many could seed a patch, the patches, seconds since the start. |
+| `LocalReport` | Tet local repair | `src/geometry/tet_local/mod.rs:120` | Report of the local repair: parameters, rounds, whole mesh before and after, the validity checks, volume per density, why it stopped. |
+| `LocalRepaired` | Tet local repair | `src/geometry/tet_local/mod.rs:141` | Repaired mesh (input nodes keep their rows, new nodes follow; untouched cells first in input order, then each patch's cells), per-cell old flag, and the report. |
+| `pts` | Tet local repair | `src/geometry/tet_local/mod.rs:151` | Corner positions of a cell. |
+| `bad_cell` | Tet local repair | `src/geometry/tet_local/mod.rs:157` | Whether a cell is bad for the local repair: AR over the limit, not positive, AR not finite, or below a dihedral / height threshold that is set (> 0). |
+| `bad_at` | Tet local repair | `src/geometry/tet_local/mod.rs:163` | bad_cell, for a matrix cell (`film`) with the height threshold lowered to HEIGHT_SHARE x the matrix thickness at the cell's nodes (a cell in a film thinner than min_height cannot reach it). |
+| `all_exact` | Tet local repair | `src/geometry/tet_local/mod.rs:173` | Exact criteria of every cell, in cell order (parallel). |
+| `summary` | Tet local repair | `src/geometry/tet_local/mod.rs:178` | Whole-mesh summary from the per-cell criteria. |
+| `volumes` | Tet local repair | `src/geometry/tet_local/mod.rs:200` | Signed volume per density label, summed in cell order. |
+| `sorted_faces` | Tet local repair | `src/geometry/tet_local/mod.rs:209` | The four faces of every cell as ascending node triples, sorted (parallel sort). |
+| `face_counts` | Tet local repair | `src/geometry/tet_local/mod.rs:223` | From sorted faces: (faces in one cell only, faces in more than two cells, a flag per node on a one-cell face). |
+| `Grid` | Tet local repair | `src/geometry/tet_local/mod.rs:246` | Points binned in a uniform grid of the given cell size, for ball queries. |
+| `Grid::new` | Tet local repair | `src/geometry/tet_local/mod.rs:253` | Bin the points (indices ascending inside a bin). |
+| `Grid::cell` | Tet local repair | `src/geometry/tet_local/mod.rs:263` | Grid cell of a point. |
+| `Grid::ball` | Tet local repair | `src/geometry/tet_local/mod.rs:269` | Indices of the points within r (<=) of c, ascending. |
+| `Job` | Tet local repair | `src/geometry/tet_local/mod.rs:294` | One patch cut out of the mesh: its cells and nodes (global numbers, ascending), the local arrays, the centre and the bad cells in it. |
+| `choose_patches` | Tet local repair | `src/geometry/tet_local/mod.rs:314` | Choose the patches of one round: seeds are the eligible bad cells with the most eligible bad cells within the radius, taken greedily (ties by cell index) while their patches (cells with a node within the radius of the seed's centroid) share no cell. |
+| `repair_local` | Tet local repair | `src/geometry/tet_local/mod.rs:421` | Local repair of a tet mesh (tet-repair mode: local): rounds of disjoint patches round the densest clusters of bad cells, each cleaned by local operations with its border fixed, in parallel; a later round is centred on what is left, so cells a border cut through become interior. |
 | `CleanParams` | Tet local repair | `src/geometry/tet_local/cleanup.rs:14` | Parameters of one patch's clean-up (the prototype's defaults scaled to the AR limit). |
-| `CleanParams::new` | Tet local repair | `src/geometry/tet_local/cleanup.rs:35` | The prototype's clean-up parameters for an AR limit, a hard AR ceiling and the two optional thresholds (qbad = qfloor = 1.05 / limit, qsmooth = 1.65 / limit, beta 0.3, hmax 0.6, 6 rescue rounds, 30 passes, surface and free-face tolerance 0.0002). |
-| `PassInfo` | Tet local repair | `src/geometry/tet_local/cleanup.rs:60` | One clean-up pass as reported: cells, operations, worst values, whether it counted as an improvement. |
-| `CleanInfo` | Tet local repair | `src/geometry/tet_local/cleanup.rs:75` | What one patch's clean-up did: passes, rescue rounds, operation counts, size reference, the per-pass trend, seconds, whether the time cap stopped it. |
-| `Cleaned` | Tet local repair | `src/geometry/tet_local/cleanup.rs:99` | A cleaned patch: positions, cells, region per cell and the clean-up's info. |
-| `dirs` | Tet local repair | `src/geometry/tet_local/cleanup.rs:102` | The 26 unit directions of the pattern search, in the prototype's order (x, y, z each over -1, 0, 1). |
-| `tag_walls` | Tet local repair | `src/geometry/tet_local/cleanup.rs:124` | Find the surface nodes of a fresh patch: a node with a face between two regions or a free face is a wall node. A wall node is fixed when it lies on more than one kind of surface (a triple line), on a face between two non-matrix regions (an existing seam), or when its surface triangles do not form a manifold fan. |
-| `fan_pts` | Tet local repair | `src/geometry/tet_local/cleanup.rs:151` | Surface triangles at the given nodes as positions, with their free flags and the manifold flag (see LocalPatch::fan). |
-| `tri_normal` | Tet local repair | `src/geometry/tet_local/cleanup.rs:157` | Unit normal of a triangle (zero for a degenerate one). |
-| `mean_normal` | Tet local repair | `src/geometry/tet_local/cleanup.rs:164` | Unit mean normal of triangles, area weighted (None when it vanishes). |
-| `deviation` | Tet local repair | `src/geometry/tet_local/cleanup.rs:177` | Largest distance of the triangles' probes (centre, edge midpoints, three inner points) to the smooth reference surface (inf when a probe finds none). |
-| `dist_tris` | Tet local repair | `src/geometry/tet_local/cleanup.rs:206` | Distance of a point to a set of triangles (inf for none). |
-| `geom_ok` | Tet local repair | `src/geometry/tet_local/cleanup.rs:223` | Decide whether replacing the surface triangles `old` by `new` (same outline) keeps the geometry. |
-| `size_reference` | Tet local repair | `src/geometry/tet_local/cleanup.rs:261` | Median edge length of the matrix cells of the patch (every cell's six edges; all cells when there is no matrix cell). |
-| `check` | Tet local repair | `src/geometry/tet_local/cleanup.rs:295` | Decide a collapse u -> v from the cells it moved. |
-| `try_collapse` | Tet local repair | `src/geometry/tet_local/cleanup.rs:337` | Try the collapse a -> b with the quality, topology and geometry checks of `check`. |
-| `smooth` | Tet local repair | `src/geometry/tet_local/cleanup.rs:356` | Move the nodes of poor stars towards the mean of their neighbours when that raises the star's worst q; a wall node is put on the smooth reference surface and moves only when its surface triangles keep the geometry (geom_ok). |
-| `FILM_SIZE` | Tet local repair | `src/geometry/tet_local/cleanup.rs:453` | Lateral size wanted in a thin film, as a multiple of the film's thickness. |
-| `local_size` | Tet local repair | `src/geometry/tet_local/cleanup.rs:457` | Size reference of an edge: h0, lowered to FILM_SIZE x the matrix thickness at its ends in a thin film. |
-| `region_quality` | Tet local repair | `src/geometry/tet_local/cleanup.rs:462` | Worst values over the live cells: cells over a threshold (an inverted cell is over any), AR max (inf with an inverted cell), dihedral min (deg), height min. |
-| `hard_count` | Tet local repair | `src/geometry/tet_local/cleanup.rs:481` | Number of live cells over the hard AR ceiling or not positive. |
-| `worst_first` | Tet local repair | `src/geometry/tet_local/cleanup.rs:486` | Live cells as (q, id), worst first (ties by id). |
-| `PatchSurface` | Tet local repair | `src/geometry/tet_local/cleanup.rs:494` | What a patch knows of the mesh's surfaces: the reference triangles near it, per node whether it lies on a free face of the whole mesh, and the faces that only look free inside the patch. |
-| `PatchSurface::closed_patch` | Tet local repair | `src/geometry/tet_local/cleanup.rs:503` | A patch with no free face: the reference surface is built from the patch's own region interfaces. |
-| `drop_unused` | Tet local repair | `src/geometry/tet_local/cleanup.rs:511` | Renumber a patch so that added nodes no live cell uses are gone (input nodes keep their rows). |
-| `split_edge` | Tet local repair | `src/geometry/tet_local/cleanup.rs:543` | Bisect the edge a-b; on a surface (interface or free face) the new node is put on the smooth reference surface. |
-| `clean_patch` | Tet local repair | `src/geometry/tet_local/cleanup.rs:591` | Repair one patch by local operations only: per pass, collapse every edge shorter than beta x h0 (shortest first, the freer node goes), collapse an edge of each cell with q < qbad when the star's worst cell gets better, flip (3-2, 2-3, 4-4) round those cells, then move nodes; when a pass removes no node and gains nothing measurable, bisect the longest edge (longer than hmax x h0) of the cells still below a threshold, up to `rescue` times (a node added that way is not collapsed again; on a surface it is put on the reference surface). |
+| `CleanParams::new` | Tet local repair | `src/geometry/tet_local/cleanup.rs:36` | The prototype's clean-up parameters for an AR limit, a hard AR ceiling and the two optional thresholds (qbad = qfloor = 1.05 / limit, qsmooth = 1.65 / limit, beta 0.3, hmax 0.6, 6 rescue rounds, 30 passes, surface and free-face tolerance 0.0002). |
+| `PassInfo` | Tet local repair | `src/geometry/tet_local/cleanup.rs:62` | One clean-up pass as reported: cells, operations, worst values, whether it counted as an improvement. |
+| `CleanInfo` | Tet local repair | `src/geometry/tet_local/cleanup.rs:77` | What one patch's clean-up did: passes, rescue rounds, operation counts, size reference, the per-pass trend, seconds, whether the time cap stopped it. |
+| `Cleaned` | Tet local repair | `src/geometry/tet_local/cleanup.rs:102` | A cleaned patch: positions, cells, region per cell and the clean-up's info. |
+| `dirs` | Tet local repair | `src/geometry/tet_local/cleanup.rs:105` | The 26 unit directions of the pattern search, in the prototype's order (x, y, z each over -1, 0, 1). |
+| `tag_walls` | Tet local repair | `src/geometry/tet_local/cleanup.rs:127` | Find the surface nodes of a fresh patch: a node with a face between two regions or a free face is a wall node. A wall node is fixed when it lies on more than one kind of surface (a triple line), on a face between two non-matrix regions (an existing seam), or when its surface triangles do not form a manifold fan. |
+| `fan_pts` | Tet local repair | `src/geometry/tet_local/cleanup.rs:154` | Surface triangles at the given nodes as positions, with their free flags and the manifold flag (see LocalPatch::fan). |
+| `tri_normal` | Tet local repair | `src/geometry/tet_local/cleanup.rs:160` | Unit normal of a triangle (zero for a degenerate one). |
+| `mean_normal` | Tet local repair | `src/geometry/tet_local/cleanup.rs:167` | Unit mean normal of triangles, area weighted (None when it vanishes). |
+| `deviation` | Tet local repair | `src/geometry/tet_local/cleanup.rs:180` | Largest distance of the triangles' probes (centre, edge midpoints, three inner points) to the smooth reference surface (inf when a probe finds none). |
+| `dist_tris` | Tet local repair | `src/geometry/tet_local/cleanup.rs:209` | Distance of a point to a set of triangles (inf for none). |
+| `geom_ok` | Tet local repair | `src/geometry/tet_local/cleanup.rs:226` | Decide whether replacing the surface triangles `old` by `new` (same outline) keeps the geometry. |
+| `size_reference` | Tet local repair | `src/geometry/tet_local/cleanup.rs:264` | Median edge length of the matrix cells of the patch (every cell's six edges; all cells when there is no matrix cell). |
+| `check` | Tet local repair | `src/geometry/tet_local/cleanup.rs:298` | Decide a collapse u -> v from the cells it moved. |
+| `try_collapse` | Tet local repair | `src/geometry/tet_local/cleanup.rs:360` | Try the collapse a -> b with the quality, topology and geometry checks of `check`. |
+| `smooth` | Tet local repair | `src/geometry/tet_local/cleanup.rs:379` | Move the nodes of poor stars towards the mean of their neighbours when that raises the star's worst q; a wall node is put on the smooth reference surface and moves only when its surface triangles keep the geometry (geom_ok). |
+| `FILM_SIZE` | Tet local repair | `src/geometry/tet_local/cleanup.rs:476` | Lateral size wanted in a thin film, as a multiple of the film's thickness. |
+| `local_size` | Tet local repair | `src/geometry/tet_local/cleanup.rs:480` | Size reference of an edge: h0, lowered to FILM_SIZE x the matrix thickness at its ends in a thin film. |
+| `region_quality` | Tet local repair | `src/geometry/tet_local/cleanup.rs:485` | Worst values over the live cells: cells over a threshold (an inverted cell is over any), AR max (inf with an inverted cell), dihedral min (deg), height min. |
+| `hard_count` | Tet local repair | `src/geometry/tet_local/cleanup.rs:504` | Number of live cells over the hard AR ceiling or not positive. |
+| `worst_first` | Tet local repair | `src/geometry/tet_local/cleanup.rs:509` | Live cells as (q, id), worst first (ties by id). |
+| `PatchSurface` | Tet local repair | `src/geometry/tet_local/cleanup.rs:517` | What a patch knows of the mesh's surfaces: the reference triangles near it, per node whether it lies on a free face of the whole mesh, and the faces that only look free inside the patch. |
+| `PatchSurface::closed_patch` | Tet local repair | `src/geometry/tet_local/cleanup.rs:526` | A patch with no free face: the reference surface is built from the patch's own region interfaces. |
+| `drop_unused` | Tet local repair | `src/geometry/tet_local/cleanup.rs:534` | Renumber a patch so that added nodes no live cell uses are gone (input nodes keep their rows). |
+| `split_edge` | Tet local repair | `src/geometry/tet_local/cleanup.rs:566` | Bisect the edge a-b; on a surface (interface or free face) the new node is put on the smooth reference surface. |
+| `clean_patch` | Tet local repair | `src/geometry/tet_local/cleanup.rs:614` | Repair one patch by local operations only: per pass, collapse every edge shorter than beta x h0 (shortest first, the freer node goes), collapse an edge of each cell with q < qbad when the star's worst cell gets better, flip (3-2, 2-3, 4-4) round those cells, then move nodes; when a pass removes no node and gains nothing measurable, bisect the longest edge (longer than hmax x h0) of the cells still below a threshold, up to `rescue` times (a node added that way is not collapsed again; on a surface it is put on the reference surface). |
 | `LFACES` | Tet local repair | `src/geometry/tet_local/patch.rs:9` | Faces of a cell in the prototype's order (only the order of the flip attempts depends on it). |
 | `Crit` | Tet local repair | `src/geometry/tet_local/patch.rs:13` | What q carries besides 1 / AR: smallest dihedral (deg) and height wanted, the 1 / AR limit they are scaled to, and 1 / (hard AR ceiling). |
 | `HEIGHT_SHARE` | Tet local repair | `src/geometry/tet_local/patch.rs:22` | Share of the local matrix thickness a cell's height must reach where the film is thinner than min_height / HEIGHT_SHARE (a cell between two walls cannot be higher than their distance). |
 | `Ops` | Tet local repair | `src/geometry/tet_local/patch.rs:26` | Counters of the operations done on a patch. |
-| `quality_q` | Tet local repair | `src/geometry/tet_local/patch.rs:40` | Quality q of one cell: 1 / aspect ratio (YAFEQ: circumradius / (3 x inradius), regular tet 1), lowered to the dihedral and height ratios when `crit` is given. |
-| `pair` | Tet local repair | `src/geometry/tet_local/patch.rs:90` | Unordered pair of region labels, smaller first. |
-| `key` | Tet local repair | `src/geometry/tet_local/patch.rs:96` | The four nodes of a cell, ascending (its identity whatever the orientation). |
-| `LocalPatch` | Tet local repair | `src/geometry/tet_local/patch.rs:104` | Cells of one patch (dead cells keep their slot, ids only grow), cells at every node, fixed and wall flags, and operation counters. |
-| `LocalPatch::new` | Tet local repair | `src/geometry/tet_local/patch.rs:133` | Build a patch from local arrays. |
-| `LocalPatch::add` | Tet local repair | `src/geometry/tet_local/patch.rs:158` | Append a live cell and register it at its nodes. |
-| `LocalPatch::kill` | Tet local repair | `src/geometry/tet_local/patch.rs:171` | Remove a live cell from the node lists (its slot stays). |
-| `LocalPatch::revive` | Tet local repair | `src/geometry/tet_local/patch.rs:184` | Bring a killed cell back under its old id. |
-| `LocalPatch::rollback` | Tet local repair | `src/geometry/tet_local/patch.rs:193` | Drop every cell with id >= mark (the cells added since). |
-| `LocalPatch::pts` | Tet local repair | `src/geometry/tet_local/patch.rs:206` | Corner positions of a cell. |
-| `LocalPatch::vol` | Tet local repair | `src/geometry/tet_local/patch.rs:212` | Signed volume of a cell. |
-| `LocalPatch::q` | Tet local repair | `src/geometry/tet_local/patch.rs:218` | Quality q of a cell of region r with the patch's criteria (see quality_q; the height term uses height_target). |
-| `LocalPatch::height_target` | Tet local repair | `src/geometry/tet_local/patch.rs:230` | Height wanted of a cell of region r: min_height, for a matrix cell lowered to HEIGHT_SHARE x the smallest matrix thickness at its nodes in a thinner film. |
-| `LocalPatch::q_ar` | Tet local repair | `src/geometry/tet_local/patch.rs:240` | 1 / aspect ratio of a cell alone (negative when inverted). |
-| `LocalPatch::min_q` | Tet local repair | `src/geometry/tet_local/patch.rs:245` | Smallest q over the given cells (`default` for none). |
-| `LocalPatch::length` | Tet local repair | `src/geometry/tet_local/patch.rs:255` | Length of the edge u-v. |
-| `LocalPatch::edges` | Tet local repair | `src/geometry/tet_local/patch.rs:260` | Every edge of the live cells as (lower node, higher node), sorted. |
-| `LocalPatch::around` | Tet local repair | `src/geometry/tet_local/patch.rs:277` | Ids of the cells round the edge u-v, ascending. |
-| `LocalPatch::has_edge` | Tet local repair | `src/geometry/tet_local/patch.rs:284` | Whether a live cell has the edge u-v. |
-| `LocalPatch::star` | Tet local repair | `src/geometry/tet_local/patch.rs:289` | Ids of the cells at a node, ascending. |
-| `LocalPatch::across` | Tet local repair | `src/geometry/tet_local/patch.rs:296` | The cells other than `i` that have the three nodes of a face (one in a manifold mesh, none on the border). |
-| `LocalPatch::neighbours` | Tet local repair | `src/geometry/tet_local/patch.rs:305` | Nodes sharing a cell with n, ascending, without n. |
-| `LocalPatch::face_pairs` | Tet local repair | `src/geometry/tet_local/patch.rs:313` | Region pairs separated by the faces that contain the edge u-v, sorted. |
-| `LocalPatch::node_pairs` | Tet local repair | `src/geometry/tet_local/patch.rs:343` | Region pairs separated by the faces at node u, sorted. |
-| `LocalPatch::is_free` | Tet local repair | `src/geometry/tet_local/patch.rs:376` | Whether a face that has one cell in the patch is a free face of the whole mesh: its three nodes are free-face nodes and no cell outside the patch has it. |
-| `LocalPatch::fan` | Tet local repair | `src/geometry/tet_local/patch.rs:391` | The surface triangles at the given nodes: faces between two regions and free faces, each once, oriented out of the non-matrix cell (into the matrix) or out of the mesh. |
-| `LocalPatch::split` | Tet local repair | `src/geometry/tet_local/patch.rs:468` | Split the edge u-v at point p: every cell round the edge is bisected, so the mesh stays conforming. |
-| `LocalPatch::collapse` | Tet local repair | `src/geometry/tet_local/patch.rs:496` | Try the collapse u -> v (u disappears, v stays where it is). |
-| `LocalPatch::swap` | Tet local repair | `src/geometry/tet_local/patch.rs:566` | Replace old cells by new ones when the new ones fill the same volume and the worst cell gets better. |
-| `LocalPatch::one_region` | Tet local repair | `src/geometry/tet_local/patch.rs:606` | Whether the cells all have one region. |
-| `LocalPatch::flip32` | Tet local repair | `src/geometry/tet_local/patch.rs:611` | Flip 3-2: the three cells round the edge u-v (one region) become two on the ring's triangle. |
-| `LocalPatch::flip44` | Tet local repair | `src/geometry/tet_local/patch.rs:628` | Flip 4-4: the four cells round the edge u-v (one region) become four round one of the two diagonals of their ring. |
-| `LocalPatch::flip23` | Tet local repair | `src/geometry/tet_local/patch.rs:664` | Flip 2-3: the two cells on the face a-b-c (one region) become three round the edge joining their apexes. |
-| `LocalPatch::arrays` | Tet local repair | `src/geometry/tet_local/patch.rs:686` | Positions, live cells in id order and their regions. |
+| `quality_q` | Tet local repair | `src/geometry/tet_local/patch.rs:42` | Quality q of one cell: 1 / aspect ratio (YAFEQ: circumradius / (3 x inradius), regular tet 1), lowered to the dihedral and height ratios when `crit` is given. |
+| `pair` | Tet local repair | `src/geometry/tet_local/patch.rs:92` | Unordered pair of region labels, smaller first. |
+| `key` | Tet local repair | `src/geometry/tet_local/patch.rs:98` | The four nodes of a cell, ascending (its identity whatever the orientation). |
+| `LocalPatch` | Tet local repair | `src/geometry/tet_local/patch.rs:106` | Cells of one patch (dead cells keep their slot, ids only grow), cells at every node, fixed and wall flags, and operation counters. |
+| `LocalPatch::new` | Tet local repair | `src/geometry/tet_local/patch.rs:135` | Build a patch from local arrays. |
+| `LocalPatch::add` | Tet local repair | `src/geometry/tet_local/patch.rs:160` | Append a live cell and register it at its nodes. |
+| `LocalPatch::kill` | Tet local repair | `src/geometry/tet_local/patch.rs:173` | Remove a live cell from the node lists (its slot stays). |
+| `LocalPatch::revive` | Tet local repair | `src/geometry/tet_local/patch.rs:186` | Bring a killed cell back under its old id. |
+| `LocalPatch::rollback` | Tet local repair | `src/geometry/tet_local/patch.rs:195` | Drop every cell with id >= mark (the cells added since). |
+| `LocalPatch::pts` | Tet local repair | `src/geometry/tet_local/patch.rs:208` | Corner positions of a cell. |
+| `LocalPatch::vol` | Tet local repair | `src/geometry/tet_local/patch.rs:214` | Signed volume of a cell. |
+| `LocalPatch::q` | Tet local repair | `src/geometry/tet_local/patch.rs:220` | Quality q of a cell of region r with the patch's criteria (see quality_q; the height term uses height_target). |
+| `LocalPatch::height_target` | Tet local repair | `src/geometry/tet_local/patch.rs:232` | Height wanted of a cell of region r: min_height, for a matrix cell lowered to HEIGHT_SHARE x the smallest matrix thickness at its nodes in a thinner film. |
+| `LocalPatch::q_ar` | Tet local repair | `src/geometry/tet_local/patch.rs:242` | 1 / aspect ratio of a cell alone (negative when inverted). |
+| `LocalPatch::min_q` | Tet local repair | `src/geometry/tet_local/patch.rs:247` | Smallest q over the given cells (`default` for none). |
+| `LocalPatch::length` | Tet local repair | `src/geometry/tet_local/patch.rs:257` | Length of the edge u-v. |
+| `LocalPatch::edges` | Tet local repair | `src/geometry/tet_local/patch.rs:262` | Every edge of the live cells as (lower node, higher node), sorted. |
+| `LocalPatch::around` | Tet local repair | `src/geometry/tet_local/patch.rs:279` | Ids of the cells round the edge u-v, ascending. |
+| `LocalPatch::has_edge` | Tet local repair | `src/geometry/tet_local/patch.rs:286` | Whether a live cell has the edge u-v. |
+| `LocalPatch::star` | Tet local repair | `src/geometry/tet_local/patch.rs:291` | Ids of the cells at a node, ascending. |
+| `LocalPatch::across` | Tet local repair | `src/geometry/tet_local/patch.rs:298` | The cells other than `i` that have the three nodes of a face (one in a manifold mesh, none on the border). |
+| `LocalPatch::neighbours` | Tet local repair | `src/geometry/tet_local/patch.rs:307` | Nodes sharing a cell with n, ascending, without n. |
+| `LocalPatch::face_pairs` | Tet local repair | `src/geometry/tet_local/patch.rs:315` | Region pairs separated by the faces that contain the edge u-v, sorted. |
+| `LocalPatch::node_pairs` | Tet local repair | `src/geometry/tet_local/patch.rs:345` | Region pairs separated by the faces at node u, sorted. |
+| `LocalPatch::is_free` | Tet local repair | `src/geometry/tet_local/patch.rs:378` | Whether a face that has one cell in the patch is a free face of the whole mesh: its three nodes are free-face nodes and no cell outside the patch has it. |
+| `LocalPatch::fan` | Tet local repair | `src/geometry/tet_local/patch.rs:393` | The surface triangles at the given nodes: faces between two regions and free faces, each once, oriented out of the non-matrix cell (into the matrix) or out of the mesh. |
+| `LocalPatch::split` | Tet local repair | `src/geometry/tet_local/patch.rs:470` | Split the edge u-v at point p: every cell round the edge is bisected, so the mesh stays conforming. |
+| `LocalPatch::collapse` | Tet local repair | `src/geometry/tet_local/patch.rs:498` | Try the collapse u -> v (u disappears, v stays where it is). |
+| `LocalPatch::swap` | Tet local repair | `src/geometry/tet_local/patch.rs:568` | Replace old cells by new ones when the new ones fill the same volume and the worst cell gets better. |
+| `LocalPatch::one_region` | Tet local repair | `src/geometry/tet_local/patch.rs:608` | Whether the cells all have one region. |
+| `LocalPatch::flip32` | Tet local repair | `src/geometry/tet_local/patch.rs:613` | Flip 3-2: the three cells round the edge u-v (one region) become two on the ring's triangle. |
+| `LocalPatch::flip44` | Tet local repair | `src/geometry/tet_local/patch.rs:630` | Flip 4-4: the four cells round the edge u-v (one region) become four round one of the two diagonals of their ring. |
+| `LocalPatch::flip23` | Tet local repair | `src/geometry/tet_local/patch.rs:666` | Flip 2-3: the two cells on the face a-b-c (one region) become three round the edge joining their apexes. |
+| `LocalPatch::arrays` | Tet local repair | `src/geometry/tet_local/patch.rs:832` | Positions, live cells in id order and their regions. |
 | `VOID` | Tet local repair | `src/geometry/tet_local/refsurf.rs:12` | Region label of "no cell" (the other side of a free face). |
 | `RefTri` | Tet local repair | `src/geometry/tet_local/refsurf.rs:16` | One reference triangle: corners (input positions, oriented out of the non-matrix cell / out of the mesh), corner normals, whether each corner normal may bend the patch, its own unit normal, free-face flag and input node numbers. |
 | `bary` | Tet local repair | `src/geometry/tet_local/refsurf.rs:30` | Barycentric coordinates of a point of the triangle's plane (clamped to the triangle and renormalised). |

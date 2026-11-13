@@ -36,6 +36,7 @@ pub struct LocalRepairParams {
     pub slide_boundary: bool,
     pub curve_max: f64,
     pub boundary_tol: f64,
+    pub surface_swap: bool,
 }
 
 impl LocalRepairParams {
@@ -56,6 +57,7 @@ impl LocalRepairParams {
             slide_boundary: false,
             curve_max: 0.0002,
             boundary_tol: 0.0002,
+            surface_swap: false,
         }
     }
 
@@ -64,6 +66,7 @@ impl LocalRepairParams {
         let mut c = CleanParams::new(self.lim.limit, self.ar_ceiling, self.lim.min_dihedral, self.lim.min_height);
         c.tol_wall = self.surface_tol;
         c.tol_free = self.boundary_tol;
+        c.surface_swap = self.surface_swap;
         c.seconds = self.patch_seconds;
         c.max_growth = self.max_growth;
         c.matrix = self.matrix_density;
