@@ -194,10 +194,12 @@ cell comes from its patch's removed rows). Large patches print their phases to s
 
 ## Local mode (`mode: local`)
 
-`mode: local` is the local repair of `geometry::tet_local` (method version `tet-repair-local-v2`),
+`mode: local` is the local repair of `geometry::tet_local` (method version `tet-repair-local-v3`),
 the production port of the `--no-merge --auto` path of the Cohesive-Layer-Simulation prototype
 `code/mesh/seam_local_cut.py` (2026-11-10), extended in v2 (2026-11-12) so that the repair keeps
-the geometry of the material interfaces and of the free faces. No remesher and no global
+the geometry of the material interfaces and of the free faces, and in v3 (2026-11-13) so that it also
+repairs meshes with seams between two non-matrix regions, acts only near the bad cells and adds edge
+removal (see "Version 3" below). No remesher and no global
 optimisation: only the cells near bad cells are touched, by three local operations (collapse an
 edge, flip, move a node) and, as a last resort, an edge bisection. It may add nodes, so it also
 repairs what `mode: smooth` leaves in a squeezed film.
@@ -217,9 +219,11 @@ target (`bad_at`). The height target is `min_height`, except for a *matrix* cell
 **Reference surface** (`refsurf::RefSurface`). It is built once from the input mesh and never from
 an intermediate state, so repeated rounds cannot drift. Its triangles are the faces between a
 matrix cell (`matrix_density`) and a cell of another region, oriented into the matrix, and the
-faces of one cell only (free faces), oriented out of the mesh; faces between two non-matrix
-regions (an existing seam) are not part of it. Each triangle carries the area-weighted corner
-normals of its kind. `RefTri::lift` evaluates a cubic PN triangle through the three input nodes: a
+faces of one cell only (free faces), oriented out of the mesh. Since v3 the faces between two
+non-matrix regions (seams) are reference triangles too, oriented out of the region with the smaller
+label; they have a zero into-matrix normal, so they take no part in the film thickness. Each triangle
+carries the area-weighted corner normals of its kind; there are three kinds (matrix interface, free
+face, seam), so a seam that meets a wall does not bend the wall's normals. `RefTri::lift` evaluates a cubic PN triangle through the three input nodes: a
 corner maps to itself, an edge's curve depends on its two ends only (so neighbouring triangles
 agree along it), and a corner that is not smooth — some triangle of its kind at that node is more
 than `feature_angle` (default 30°) from the node normal — or a normal more than 30° off the edge
@@ -232,9 +236,14 @@ lifted point.
 **Surface nodes.** A *wall* node is a node on a face between two regions or on a free face. It
 only sits on the reference surface: a smoothing move projects the candidate onto it, and a node
 added by splitting a surface edge is projected onto it (the split is refused if a new cell would
-not be positive). A wall node is *fixed* when it lies on more than one kind of surface (a triple
-line), on a face between two non-matrix regions (an existing seam), or when its surface triangles
-are not a manifold fan (`tag_walls`, `LocalPatch::fan`).
+not be positive). A wall node is *fixed* when its surface triangles are not a manifold fan
+(`tag_walls`, `LocalPatch::fan`). A node on more than one kind of surface (a triple line) is a *line*
+node (`LocalPatch::line`, v3): `smooth` never moves it, but it may be collapsed along an edge that
+lies in every surface it is on. A node inside a seam only (faces between the same two non-matrix
+regions) is a movable wall node that slides on the seam; v2 fixed it. `LocalPatch::fan` orients seam
+triangles like the reference surface, and its manifold rule accepts, besides an edge with two
+triangles of one kind, an edge between two line nodes that has one triangle of each of three or more
+kinds (an edge of the line). With `seams: hold` the seam nodes and the line nodes are fixed, as in v2.
 
 **Geometry check** (`geom_ok`), run on every move or collapse of a surface node, with the old and
 the new surface triangles round the node:
@@ -266,8 +275,11 @@ cannot be higher than their distance. A cell below `min_height` only for that re
 **Rounds** (`repair_local`, at most `max_rounds`):
 
 1. The bad cells that have a node not held are counted; those farther than half a `radius` from
-   every earlier patch centre are *eligible* (a cell that was interior to a patch once and is still
-   bad is not tried from the same place again).
+   every earlier patch centre are *eligible*. A patch centre counts as earlier only if that patch
+   removed no bad cell (its bad cells out are not fewer than in) or failed; a patch that did remove
+   bad cells may be seeded again from the same place (`retry`, default `true`; with `retry: false` every
+   patch centre counts, as in v2: a cell that was interior to a patch once and is still bad is not
+   tried from the same place again).
 2. Seeds are taken greedily, the eligible cell with the most eligible cells within `radius` first
    (ties: lower cell index). A seed's *patch* is every cell with a node within `radius` of the
    seed's centroid; a seed whose patch shares a cell with a patch already taken this round is
@@ -286,38 +298,56 @@ It ends when no eligible cell is left, after `max_rounds`, or when `total_second
 patch, a free-node flag per node, the `closed` faces and the thickness per node. The size
 reference `h0` is the median edge length of the patch's matrix cells. Then up to 30 passes of:
 
-1. *Short edges:* every edge under `0.3 x local_size` (`0.3 h0` outside a thin film), shortest
-   first, is collapsed if allowed — the freer node (not on a surface, not fixed) goes — when no
+1. *Short edges:* every edge under `0.3 x local_size` (`0.3 h0` outside a thin film) with both ends
+   in scope (see "Scope" below), shortest first, is collapsed if allowed — the freer node (not on a surface, not fixed) goes — when no
    surviving cell ends below `min(0.9 x the worst surviving cell before, 1.05 q_limit)`.
 2. *Worst cells by collapse:* for every cell with `q < 1.05 q_limit`, worst first, its edges
    shortest first, either way round, the first collapse after which the star's worst cell is
    better than before (`try_collapse`).
 3. *Worst cells by flips:* 3-2 round each edge, then 2-3 through each face, then 4-4 round each
-   edge, inside one density, taken when the worst cell gets better and the volume is the same.
+   edge, then (v3) edge removal for rings of 5 to `edge_ring` cells (`LocalPatch::remove_edge`),
+   inside one density, taken when the worst cell gets better and the volume is the same.
 4. *Node moves:* every free node whose star's worst `q` is under `1.65 q_limit` tries the mean of
    its neighbours (full, half, quarter step) and keeps the best position that raises the star's
    worst `q` by 2 %; while that worst `q` is under `1.05 q_limit` a pattern search follows (26
    directions, steps 0.3 / 0.15 / 0.07 / 0.03 of the mean neighbour distance, up to three moves a
-   step, 1 % gain each). A wall node is projected onto the reference surface and moves only when
+   step, 1 % gain each). Only nodes in scope move; a fixed node and a line node never do. A wall node is projected onto the reference surface and moves only when
    `geom_ok` accepts its new surface triangles.
 
 A collapse `u -> v` (`LocalPatch::collapse`) is refused when `u` is fixed, when `u` is a wall
 node and `v` is not, when the edge does not run in every density interface `u` is on, when the
 link condition fails, when a moved cell would not be positive or would duplicate a cell, when a
-face would get a third cell, when a face between two regions would not be a surface facet (one
-side matrix or free, all nodes wall nodes), or, for a wall node `u`, when the surface triangles at
-`v` are not a manifold fan or fail `geom_ok`. A refused collapse leaves the patch exactly as it was.
+face would get a third cell, when a face between two regions would not have all its nodes on the wall, when (v3) a face between
+two non-matrix regions would be left at `v` where `u` was not on that seam already (`upairs`: so a
+film is never closed by a collapse), or, for a wall node `u`, when the surface triangles at `v` are
+not a manifold fan or fail `geom_ok`. A line node `u` is collapsed only along an edge that lies in
+every surface it is on (the existing rule that the edge runs in every density interface `u` is on). A
+refused collapse leaves the patch exactly as it was.
 
 A pass *counts* when it collapsed an edge or reached a better state. After a pass that did not
 count, the *rescue bisection* splits the longest edge of every cell still below a threshold (any
 criterion, not only AR) once, if it is longer than `hmax x h0` (`0.6 h0`) and not between two fixed
-nodes, up to 6 times per patch; a node added that way is never collapsed again (`LocalPatch::keep`)
+nodes, up to `rescue_rounds` (default 6; 0: the repair never adds a node) times per patch; a node added that way is never collapsed again (`LocalPatch::keep`)
 and on a surface it is put on the reference surface. The loop ends when a pass did not count and
 nothing is left to bisect, after 30 passes, after `patch_seconds`, or when the patch has grown
 past `max_growth` times its cells (`CleanInfo.stopped_by_growth`; it is no longer an error). The
 patch is a valid mesh after every pass; the *best* state seen is returned — fewest cells over the
 hard ceiling first (`hard_count`), then fewest over a threshold, then lowest AR max — and added
 nodes no cell uses are dropped (`drop_unused`), so a refinement that did not pay off leaves no trace.
+
+**Edge removal** (`LocalPatch::remove_edge`, v3). An interior edge of one region with a closed ring of
+5 to `edge_ring` (at most 7) cells is removed: its cells are replaced by 2 (n - 2) cells made of the
+best triangulation of the ring, each ring triangle joined to both ends of the edge (n = 5, 6, 7: 5, 14,
+42 triangulations). A triangulation is skipped when one of its diagonals is an edge already or a new
+cell is not positive; the one with the best worst cell is taken, and only when that is better than
+the worst cell before. No node is added, moved or removed. `edge_ring: 4` turns it off (rings of 3 and
+4 are the 3-2 and 4-4 flips).
+
+**Scope** (`active_rings`, v3). `active_nodes` flags the nodes of the cells with `q < qbad` and the
+nodes within `active_rings` further rings of cells (default 1). Short-edge collapses (both ends
+flagged) and node moves (flagged nodes, and nodes added since) stay within that scope, so the good
+cells elsewhere in the patch are left as they are. A value of 1000 or more in the YAML means the
+whole patch, as in v2 (`CleanParams.rings = usize::MAX`).
 
 **Checks and report.** After the last round the whole mesh is measured again: bad, inverted and
 over-ceiling cells, AR max, dihedral min, height min, and the new `thin_film`, `over_limit` and
@@ -334,9 +364,11 @@ worker count. Only a time cap (`patch_seconds`, `total_seconds`) can make two ru
 
 **Keys.** Shared: `limit`, `min_dihedral`, `min_height`, `fixed`, `cpu_max`. Local only: `radius`,
 `ar_ceiling`, `max_rounds`, `max_patches`, `patch_seconds`, `total_seconds`, `max_growth`,
-`matrix_density`, and the v2 keys `local_surface_tol` (0.0002), `boundary_tol` (default
+`matrix_density`, the v2 keys `local_surface_tol` (0.0002), `boundary_tol` (default
 `local_surface_tol`), `curve_max` (default `local_surface_tol`), `feature_angle` (30) and
-`boundary` (`hold`, the default, or `slide`). The older shared key `surface_tol` is **not read** by
+`boundary` (`hold`, the default, or `slide`), and the v3 keys `active_rings` (1; 1000 or more: the
+whole patch), `rescue_rounds` (6; 0: no node is ever added), `edge_ring` (7; 4: no edge removal),
+`seams` (`move`, the default, or `hold`) and `retry` (`true`; `false`: the v2 rule). The older shared key `surface_tol` is **not read** by
 local mode any more (it still belongs to smooth mode).
 
 **Measured (v2).** The two real cases of the Cohesive-Layer chain (2026-11-12; `boundary: slide`,
@@ -351,6 +383,29 @@ local mode any more (it still belongs to smooth mode).
 Interface nodes stay within 0.2 nm and face probes within 0.5 nm of the input surface, the SiC
 volume changes by 1e-6 relative, and two runs give identical results. The v1 table below (other
 input meshes) reached zero bad cells; v2 keeps the surface geometry within the tolerances above.
+
+**Version 3** (2026-11-13). v3 repairs free surfaces, matrix films and seams between two non-matrix
+regions in one pass, and touches fewer cells. Changes against v2: seams are reference surface and
+their nodes move on it; a triple-line node is a line node that is collapsed along the line and never
+moved; a collapse cannot close a film; the clean-up acts only within `active_rings` of the bad cells;
+edge removal for rings of 5 to 7 cells; a patch that removed bad cells may be seeded again. It is not
+ported to the YAFEQ / simHelper ports. A line node is collapsed only when the line stays within the
+interface tolerance, so curved lines are rarely coarsened. Measured 2026-11-13 on Cohesive-Layer
+inputs (6 workers; limit 5, `min_dihedral` 10, `min_height` 0.02 for the first two rows):
+
+| Input | Cells | Version | Bad before | Bad after | AR max | Cells replaced | Nodes added | Wall time | Film change max |
+|---|---|---|---|---|---|---|---|---|---|
+| tilted 10.00 % restart | 477,096 | v2 | 1,593 | 84 | 9.21 | 41,648 | +245 | 66 s | 0.18 nm |
+| tilted 10.00 % restart | 477,096 | v3 (defaults) | 1,593 | 7 | 6.08 | 27,297 | +74 | 32 s | 0.11 nm |
+| straight 5.98 %, fold guard (`fold_angle` 30, `fold_tol` 0.01) | 455,935 | v2 | 635 | 28 | 9.71 | 31,628 | +430 | 71 s | 0.35 nm |
+| straight 5.98 %, fold guard | 455,935 | v3 (defaults) | 635 | 39 | 9.71 | 17,354 | +140 | 28 s | 0.36 nm |
+| mesh with new seams (a particle Merge), `min_height` 0.005 | 461,898 | v2 | 47 | 13 | 6.66 | | | | |
+| mesh with new seams, `min_height` 0.005 | 461,898 | v3 | 47 | 4 | 5.40 | | | | |
+
+No inverted cell and no cell over AR 10 in any of them; interfaces and the pore wall stay within the
+same tolerances as v2. With `active_rings: 1000` (the whole patch) v3 leaves 8 bad cells on the
+tilted input and 39 on the straight one and replaces 38,891 and 31,680 cells: the same quality with
+more cells touched, hence the default 1.
 
 **Against the prototype and v1.** The numbers below are v1 (`tet-repair-local-v1`, walls only,
 other input meshes than the v2 table; limit 5, dihedral 10°, height 0.02 µm, radius 0.5 µm,
@@ -385,7 +440,7 @@ Not ported: the seam cut itself (`Seam`, the conform / rim / end-surface steps, 
 `--centres`).
 
 Outputs: `points.npy`, `tets.npy`, `density.npy`, `is_old.npy` (1 for a cell the repair did not
-touch) and `report.json` (`method_version` `tet-repair-local-v2`; `repair.rounds[]` with
+touch) and `report.json` (`method_version` `tet-repair-local-v3`; `repair.rounds[]` with
 `bad_before`, `bad_after`, `can_seed` and per patch its centre, cells and bad cells in and out and
 the per-pass trend; `repair.before` / `after`, now with `thin_film`, `over_limit` and
 `dihedral_under`; the checks; `volume_before` / `volume_after` per density; `stop`; seconds). One

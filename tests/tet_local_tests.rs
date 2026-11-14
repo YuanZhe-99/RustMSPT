@@ -1,5 +1,5 @@
 // tet-repair mode: local (geometry::tet_local): the quality q against the exact criteria, the local operations
-// (split, collapse, flips 3-2 / 2-3 / 4-4), the wall of a patch, one patch's clean-up, and the whole repair end to end.
+// (split, collapse, flips 3-2 / 2-3 / 4-4, edge removal), the wall and the seams of a patch, one patch's clean-up, and the whole repair end to end.
 
 use rustmspt::geometry::tet_local::cleanup::{clean_patch, region_quality, size_reference, tag_walls, CleanParams, PatchSurface};
 use rustmspt::geometry::tet_local::refsurf::RefSurface;
@@ -127,7 +127,7 @@ fn split_bisects_the_cells_round_an_edge() {
     let reg: Vec<i64> = t.iter().map(|c| if c.iter().map(|&n| x[n as usize][0]).sum::<f64>() / 4.0 < 1.0 { 1 } else { 1000 }).collect();
     let mut p = LocalPatch::new(&x, &t, &reg, &vec![false; x.len()]);
     // the nine nodes of the plane x = 1 are wall nodes; the eight on the rim (their fan is open: this bare patch knows no free face) are fixed
-    assert_eq!(tag_walls(&mut p, 1000), (9, 8));
+    assert_eq!(tag_walls(&mut p, 1000, false), (9, 8));
     assert_eq!(p.wall.iter().filter(|&&w| w).count(), 9);
     assert!(!p.fix[13]);
     let (b0, _) = face_census(&live(&p));
@@ -207,7 +207,7 @@ fn collapse_is_checked_and_undone_when_refused() {
     let (x, t) = cube(2, 1.0);
     let reg: Vec<i64> = t.iter().map(|c| if c.iter().map(|&n| x[n as usize][0]).sum::<f64>() / 4.0 < 1.0 { 1 } else { 1000 }).collect();
     let mut p = LocalPatch::new(&x, &t, &reg, &vec![false; x.len()]);
-    tag_walls(&mut p, 1000);
+    tag_walls(&mut p, 1000, false);
     let off = (0..x.len() as u32).find(|&n| !p.wall[n as usize] && p.has_edge(13, n)).unwrap();
     assert!(!p.collapse(13, off, |_, _, _| true), "a wall node does not leave the wall");
 }
@@ -375,7 +375,7 @@ fn clean_up_repairs_a_patch_and_respects_border_and_wall() {
     p0.crit = Some(Crit { min_dihedral: 10.0, min_height: 0.02, qlimit: 0.2, qhard: 0.1 });
     let before = region_quality(&p0, &prm);
     assert!(before.0 > 0 && !before.1.is_finite(), "the input has bad and inverted cells: {before:?}");
-    tag_walls(&mut p0, 1000);
+    tag_walls(&mut p0, 1000, false);
     assert!((size_reference(&p0, 1000) - h).abs() < 0.5 * h);
     let surf = PatchSurface::closed_patch(&x, &t, &dens, 1000);
     let (xo, to, ro, info) = clean_patch(&x, &t, &dens, &border, &surf, &prm).expect("a patch is always returned");
@@ -391,7 +391,7 @@ fn clean_up_repairs_a_patch_and_respects_border_and_wall() {
         }
     }
     let half = (n / 2) as f64 * h;
-    tag_walls(&mut p1, 1000);
+    tag_walls(&mut p1, 1000, false);
     for (i, p) in xo.iter().enumerate() {
         assert!(!p1.wall[i] || (p[0] - half).abs() < 1e-9, "wall node {i} is on the wall");
     }
@@ -554,7 +554,7 @@ fn tet_repair_pipeline_runs_the_local_mode() {
     assert_eq!((config.tet_repair.max_patches, config.tet_repair.matrix_density, config.tet_repair.ar_ceiling), (64, 1000, None));
     rustmspt::pipeline::tet_repair::TetRepairPipeline { config }.run().unwrap();
     let rep: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("out/report.json")).unwrap()).unwrap();
-    assert_eq!(rep["method_version"], "tet-repair-local-v2");
+    assert_eq!(rep["method_version"], "tet-repair-local-v3");
     assert!(rep["repair"]["before"]["bad"].as_u64().unwrap() > 0);
     assert_eq!(rep["repair"]["after"]["bad"], 0);
     assert_eq!(rep["repair"]["after"]["inverted"], 0);
@@ -599,4 +599,98 @@ fn fold_guard_marks_fold_nodes_and_tightens_the_thresholds_there() {
     let at_fold = t.iter().filter(|c| c.iter().any(|&m| fold[m as usize])).count();
     assert!(at_fold > 0 && at_fold < t.len());
     assert_eq!((guarded.bad, guarded.fold_guard), (at_fold, at_fold), "every cell at a fold node, and only those");
+}
+
+// AI-FUNC-SUMMARY: Verify edge removal (v3): the six cells round an edge become eight on the best triangulation of their ring, with the volume kept, a conforming mesh and a better worst cell; a ring over max_ring or in two regions is refused.
+#[test]
+fn edge_removal_replaces_a_ring_of_cells_and_only_improves() {
+    let n = 6usize;
+    let mut x: Vec<[f64; 3]> = (0..n).map(|k| {
+        let a = k as f64 * std::f64::consts::TAU / n as f64;
+        [2.0 * a.cos(), 0.6 * a.sin(), 0.0]
+    }).collect();
+    x.push([0.0, 0.0, 1.5]);
+    x.push([0.0, 0.0, -1.5]);
+    let orient = |t: [u32; 4]| {
+        let q: [[f64; 3]; 4] = std::array::from_fn(|c| x[t[c] as usize]);
+        if volume(&q) < 0.0 { [t[1], t[0], t[2], t[3]] } else { t }
+    };
+    let ring: Vec<[u32; 4]> = (0..n as u32).map(|k| orient([6, 7, k, (k + 1) % n as u32])).collect();
+    let mut p = LocalPatch::new(&x, &ring, &vec![1; n], &vec![false; 8]);
+    let (v0, q0) = (total_volume(&p), p.min_q(&with_reg(&ring), 1.0));
+    assert!(!p.remove_edge(6, 7, 5), "a ring of six is over max_ring 5");
+    assert!(p.remove_edge(6, 7, 7));
+    assert_eq!(p.live, 2 * (n - 2));
+    assert!(!p.has_edge(6, 7));
+    assert!((total_volume(&p) - v0).abs() < 1e-12);
+    assert!(p.min_q(&with_reg(&live(&p)), 1.0) > q0);
+    assert_eq!(face_census(&live(&p)).1, 0);
+    let mut reg = vec![1i64; n];
+    reg[0] = 2;
+    let mut mixed = LocalPatch::new(&x, &ring, &reg, &vec![false; 8]);
+    assert!(!mixed.remove_edge(6, 7, 7), "no edge removal across two regions");
+}
+
+// AI-FUNC-SUMMARY: Verify seams (v3): faces between two non-matrix regions are reference triangles without an into-matrix normal, a node inside a seam is a movable wall node (fixed with hold_seams, as v2), and the repair of a mesh with a seam keeps the seam flat and both regions' volumes.
+#[test]
+fn seam_between_two_regions_is_a_surface_the_repair_keeps() {
+    let (nn, h) = (4usize, 0.25);
+    let (mut x, t) = cube(nn, h);
+    let reg: Vec<i64> = t.iter().map(|c| if c.iter().map(|&n| x[n as usize][2]).sum::<f64>() / 4.0 < 0.5 { 2001 } else { 2002 }).collect();
+    let (refs, _) = RefSurface::build(&x, &t, &reg, 1000, 30.0, 0.0002, 0.0002);
+    let seam: Vec<_> = refs.tris.iter().filter(|r| !r.free).collect();
+    assert_eq!(seam.len(), 2 * nn * nn);
+    assert!(seam.iter().all(|r| r.into == [0.0; 3] && r.fnorm[2] > 0.999), "seam triangles: out of the smaller label, no film normal");
+    let centre = ((2 * (nn + 1) + 2) * (nn + 1) + 2) as u32;
+    for hold in [false, true] {
+        let mut p = LocalPatch::new(&x, &t, &reg, &vec![false; x.len()]);
+        tag_walls(&mut p, 1000, hold);
+        assert!(p.wall[centre as usize]);
+        assert_eq!(p.fix[centre as usize], hold);
+    }
+    // squash the cells round one seam node sideways: the repair must fix them without leaving the plane z = 0.5
+    let mut s = 7u64;
+    for (i, q) in x.iter_mut().enumerate() {
+        let inner = q.iter().all(|&c| c > 1e-9 && c < 1.0 - 1e-9);
+        if inner {
+            let on_seam = (q[2] - 0.5).abs() < 1e-9;
+            q[0] += 0.2 * h * (rnd(&mut s) - 0.5);
+            q[1] += 0.2 * h * (rnd(&mut s) - 0.5);
+            if !on_seam {
+                q[2] += 0.2 * h * (rnd(&mut s) - 0.5);
+            }
+            if i as u32 == centre {
+                q[0] += 0.7 * h;
+            }
+        }
+    }
+    let flat_p: Vec<f64> = x.iter().flatten().copied().collect();
+    let flat_t: Vec<u32> = t.iter().flatten().copied().collect();
+    let mut prm = LocalRepairParams::new(Limits { limit: 3.0, min_dihedral: 0.0, min_height: 0.0 });
+    prm.radius = 0.6;
+    let out = repair_local(&flat_p, &flat_t, &reg, &vec![false; x.len()], &prm).unwrap();
+    let rep = &out.report;
+    assert!(rep.before.bad > 0, "the squashed cells are bad");
+    assert!(rep.after.bad < rep.before.bad && rep.after.inverted == 0);
+    assert_eq!(rep.nonmanifold_faces, 0);
+    for (k, v) in &rep.volume_before {
+        assert!((v - rep.volume_after[k]).abs() < 1e-9, "region {k} keeps its volume (a flat seam)");
+    }
+    // every node of a seam face is still on the plane
+    let mut m = std::collections::BTreeMap::new();
+    for (c, d) in out.tets.iter().zip(&out.density) {
+        for k in 0..4 {
+            let mut g = [c[(k + 1) % 4], c[(k + 2) % 4], c[(k + 3) % 4]];
+            g.sort_unstable();
+            m.entry(g).or_insert_with(Vec::new).push(*d);
+        }
+    }
+    let mut n_seam = 0;
+    for (g, d) in &m {
+        if d.len() == 2 && d[0] != d[1] {
+            n_seam += 1;
+            assert!(g.iter().all(|&n| (out.points[n as usize][2] - 0.5).abs() < 2.1e-4));
+        }
+    }
+    assert!(n_seam > 0);
 }

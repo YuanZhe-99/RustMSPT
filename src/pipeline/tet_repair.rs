@@ -192,7 +192,7 @@ fn run_smooth(
     Ok(())
 }
 
-pub const LOCAL_METHOD_VERSION: &str = "tet-repair-local-v2";
+pub const LOCAL_METHOD_VERSION: &str = "tet-repair-local-v3";
 
 // AI-FUNC-SUMMARY:
 // Purpose: The local repair (mode: local): run geometry::tet_local::repair_local and write its mesh and report.
@@ -221,6 +221,11 @@ fn run_local(c: &crate::config::tet_repair::TetRepairParams, started: Instant, p
     prm.fold_deg = c.fold_angle.unwrap_or(0.0);
     prm.fold_factor = c.fold_factor.unwrap_or(prm.fold_factor);
     prm.fold_tol = c.fold_tol.unwrap_or(prm.boundary_tol);
+    prm.active_rings = c.active_rings.map_or(prm.active_rings, |r| if r >= 1000 { usize::MAX } else { r });
+    prm.rescue_rounds = c.rescue_rounds.unwrap_or(prm.rescue_rounds);
+    prm.edge_ring = c.edge_ring.unwrap_or(prm.edge_ring);
+    prm.hold_seams = c.seams.as_deref() == Some("hold");
+    prm.retry = c.retry.unwrap_or(true);
     prm.slide_boundary = match c.boundary.as_str() {
         "hold" => false,
         "slide" => true,

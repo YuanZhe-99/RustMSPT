@@ -121,6 +121,20 @@ pub struct TetRepairParams {
     pub fold_factor: Option<f64>,
     #[serde(default)]
     pub fold_tol: Option<f64>,
+    // local mode v3: `active_rings` (default 1; "patch" semantics with a large number): the clean-up of a patch only collapses short edges and moves
+    // nodes within this many rings of cells of its bad cells; `rescue_rounds` (default 6; 0: the repair never adds a node);
+    // `edge_ring` (default 7; 4: no edge removal beyond the 3-2 and 4-4 flips)
+    #[serde(default)]
+    pub active_rings: Option<usize>,
+    #[serde(default)]
+    pub rescue_rounds: Option<usize>,
+    #[serde(default)]
+    pub edge_ring: Option<usize>,
+    // local mode v3: `seams` "move" (default) or "hold" (seam nodes fixed, as v2); `retry` (default true: a patch that removed bad cells may be seeded again)
+    #[serde(default)]
+    pub seams: Option<String>,
+    #[serde(default)]
+    pub retry: Option<bool>,
     #[serde(default = "default_boundary")]
     pub boundary: String,
 }

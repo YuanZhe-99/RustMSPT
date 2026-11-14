@@ -19,7 +19,7 @@ pub struct RefTri {
     pub smooth: [bool; 3],
     pub fnorm: [f64; 3],
     pub free: bool,
-    // unit normal into the matrix (interface: fnorm; free face of a matrix cell: -fnorm; free face of another cell: zero)
+    // unit normal into the matrix (matrix interface: fnorm; free face of a matrix cell: -fnorm; free face of another cell or a seam: zero)
     pub into: [f64; 3],
     // largest distance of the smooth patch from the flat triangle
     pub cap: f64,
@@ -152,7 +152,8 @@ impl RefSurface {
     // Returns: (surface, per node: on a free face).
     // Side effects: None. Deterministic (faces in sorted order).
     // Notes: A corner is smooth when every reference triangle of its kind at that node is within the feature angle of the node's normal.
-    //   Faces between two non-matrix regions (an existing seam) are not part of the surface.
+    //   Faces between two non-matrix regions (a seam) are interface triangles too (v3), oriented out of the region with the smaller label;
+    //   they have no into-matrix normal, so they take no part in the film thickness.
     pub fn build(x: &[[f64; 3]], t: &[[u32; 4]], reg: &[i64], matrix: i64, feature_deg: f64, cap: f64, cap_free: f64) -> (RefSurface, Vec<bool>) {
         // (sorted face, cell, opposite node)
         let mut f: Vec<([u32; 3], u32, u32)> = Vec::with_capacity(t.len() * 4);
@@ -164,7 +165,7 @@ impl RefSurface {
             }
         }
         f.par_sort_unstable();
-        // (oriented face, free, the cell on the inner side is matrix)
+        // (oriented face, free, free: the cell on the inner side is matrix / interface: the face is a seam between two non-matrix regions)
         let mut raw: Vec<([u32; 3], bool, bool)> = Vec::new();
         let mut on_free = vec![false; x.len()];
         let orient = |g: [u32; 3], opp: u32| -> [u32; 3] {
@@ -185,20 +186,23 @@ impl RefSurface {
                 }
             } else if e - k == 2 {
                 let (ra, rb) = (reg[f[k].1 as usize], reg[f[k + 1].1 as usize]);
-                if ra != rb && (ra == matrix || rb == matrix) {
-                    let s = if ra == matrix { k + 1 } else { k };
-                    raw.push((orient(f[s].0, f[s].2), false, false));
+                if ra != rb {
+                    // out of the non-matrix cell; a seam (two non-matrix regions): out of the cell with the smaller label
+                    let s = if ra == matrix || (rb != matrix && rb < ra) { k + 1 } else { k };
+                    raw.push((orient(f[s].0, f[s].2), false, ra != matrix && rb != matrix));
                 }
             }
             k = e;
         }
-        let mut nrm = [vec![[0.0f64; 3]; x.len()], vec![[0.0f64; 3]; x.len()]];
+        // corner normals per kind: 0 matrix interface, 1 free face, 2 seam (a wall's normals are not bent by a seam that meets it)
+        let kind = |free: bool, flag: bool| if free { 1 } else if flag { 2 } else { 0 };
+        let mut nrm = [vec![[0.0f64; 3]; x.len()], vec![[0.0f64; 3]; x.len()], vec![[0.0f64; 3]; x.len()]];
         let fn_of = |g: &[u32; 3]| cross(&sub(&x[g[1] as usize], &x[g[0] as usize]), &sub(&x[g[2] as usize], &x[g[0] as usize]));
-        for (g, free, _) in &raw {
+        for (g, free, flag) in &raw {
             let n = fn_of(g);
             for &v in g {
                 for d in 0..3 {
-                    nrm[usize::from(*free)][v as usize][d] += n[d];
+                    nrm[kind(*free, *flag)][v as usize][d] += n[d];
                 }
             }
         }
@@ -211,26 +215,26 @@ impl RefSurface {
             }
         }
         let cosf = feature_deg.to_radians().cos();
-        let mut smooth = [vec![true; x.len()], vec![true; x.len()]];
+        let mut smooth = [vec![true; x.len()], vec![true; x.len()], vec![true; x.len()]];
         let unit = |n: [f64; 3]| {
             let l = norm(&n);
             if l > 0.0 { [n[0] / l, n[1] / l, n[2] / l] } else { n }
         };
-        for (g, free, _) in &raw {
+        for (g, free, flag) in &raw {
             let n = unit(fn_of(g));
             for &v in g {
-                if dot(&n, &nrm[usize::from(*free)][v as usize]) < cosf {
-                    smooth[usize::from(*free)][v as usize] = false;
+                if dot(&n, &nrm[kind(*free, *flag)][v as usize]) < cosf {
+                    smooth[kind(*free, *flag)][v as usize] = false;
                 }
             }
         }
         let tris = raw
             .iter()
             .map(|(g, free, inner_matrix)| {
-                let k = usize::from(*free);
+                let k = kind(*free, *inner_matrix);
                 let fnorm = unit(fn_of(g));
                 RefTri {
-                    into: if !*free { fnorm } else if *inner_matrix { [-fnorm[0], -fnorm[1], -fnorm[2]] } else { [0.0; 3] },
+                    into: if !*free { if *inner_matrix { [0.0; 3] } else { fnorm } } else if *inner_matrix { [-fnorm[0], -fnorm[1], -fnorm[2]] } else { [0.0; 3] },
                     cap: if *free { cap_free } else { cap },
                     p: [x[g[0] as usize], x[g[1] as usize], x[g[2] as usize]],
                     n: [nrm[k][g[0] as usize], nrm[k][g[1] as usize], nrm[k][g[2] as usize]],

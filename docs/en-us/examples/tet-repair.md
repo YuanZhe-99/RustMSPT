@@ -147,9 +147,24 @@ tet_repair:
   cpu_max: 6
   # defaults: ar_ceiling 2 x limit, max_rounds 12, max_patches 64, patch_seconds 600,
   #           total_seconds 5400, max_growth 6, matrix_density 1000,
-  #           curve_max = local_surface_tol, feature_angle 30
+  #           curve_max = local_surface_tol, feature_angle 30,
+  #           v3: active_rings 1 (1000 or more: the whole patch), rescue_rounds 6 (0: never add a node),
+  #           edge_ring 7 (4: no edge removal), seams move (hold: seam nodes fixed as v2), retry true
   # surface_tol is not read by local mode (v2); it belongs to smooth mode
 ```
+
+Version 3 (`tet-repair-local-v3`, 2026-11-13) adds the keys `active_rings`, `rescue_rounds`, `edge_ring`, `seams` and `retry` (defaults above) and treats seams between two non-matrix regions as surface. Measured on 2026-11-13 on Cohesive-Layer inputs (6 workers; limit 5; the first two rows `min_dihedral` 10, `min_height` 0.02):
+
+| Input | Cells | Version | Bad before -> after | AR max | Cells replaced | Nodes added | Wall time | Film change max |
+|---|---|---|---|---|---|---|---|---|
+| tilted 10.00 % restart | 477,096 | v2 | 1,593 -> 84 | 9.21 | 41,648 | +245 | 66 s | 0.18 nm |
+| tilted 10.00 % restart | 477,096 | v3 (defaults) | 1,593 -> 7 | 6.08 | 27,297 | +74 | 32 s | 0.11 nm |
+| straight 5.98 %, fold guard (`fold_angle` 30, `fold_tol` 0.01) | 455,935 | v2 | 635 -> 28 | 9.71 | 31,628 | +430 | 71 s | 0.35 nm |
+| straight 5.98 %, fold guard | 455,935 | v3 (defaults) | 635 -> 39 | 9.71 | 17,354 | +140 | 28 s | 0.36 nm |
+| mesh with new seams (a particle Merge), `min_height` 0.005 | 461,898 | v2 | 47 -> 13 | 6.66 | | | | |
+| mesh with new seams, `min_height` 0.005 | 461,898 | v3 | 47 -> 4 | 5.40 | | | | |
+
+No inverted cell and no cell over AR 10 in any of them; interfaces and the pore wall stay within the same tolerances as v2. With `active_rings: 1000` v3 leaves 8 and 39 bad cells and replaces 38,891 and 31,680 cells on the first two inputs: the same quality with more cells touched, hence the default 1. v3 is not ported to the YAFEQ / simHelper ports, and a line node is collapsed only when the line stays within the interface tolerance, so curved lines are rarely coarsened.
 
 Version 2 (`tet-repair-local-v2`) was measured on the two Cohesive-Layer cases with the config above (limit 5, `min_dihedral` 10, `min_height` 0.02, `radius` 0.5, 6 workers): straight layout 455,935 cells, 602 bad -> 28 (0 inverted, 0 over AR 10, AR max 9.71, 150 thin-film cells), 50 s; tilted layout 470,008 cells, 1,986 bad -> 31 (0 inverted, 0 over AR 10, AR max 8.25), 41 s. Interface nodes stay within 0.2 nm and face probes within 0.5 nm of the input surface, the SiC volume changes by 1e-6 relative, and results are identical between runs. The transcript and report below are from **v1** (`tet-repair-local-v1`, other input meshes, no reference surface), on the Cohesive-Layer tilted 5 % hand-over (477,302 cells, 2,274 bad; lengths in µm); v2 reports `thin_film`, `over_limit` and `dihedral_under` in `before` / `after` and `stopped_by_growth` / `wall_nodes` per patch as well:
 

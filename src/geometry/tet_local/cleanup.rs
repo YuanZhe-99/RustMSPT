@@ -22,6 +22,13 @@ pub struct CleanParams {
     pub beta: f64,
     pub hmax: f64,
     pub rescue: usize,
+    // how far from the cells below qbad the clean-up acts: nodes within this many rings of cells (0: the bad cells' own nodes;
+    // usize::MAX: the whole patch, as v2). Short-edge collapses and node moves outside are not tried.
+    pub rings: usize,
+    // largest ring of cells round an edge that edge removal takes (4: off, only the 3-2 and 4-4 flips; at most 7)
+    pub max_ring: usize,
+    // hold the nodes of seams (faces between two non-matrix regions) as v2 did
+    pub hold_seams: bool,
     pub passes: usize,
     pub tol_wall: f64,
     pub tol_free: f64,
@@ -50,6 +57,9 @@ impl CleanParams {
             beta: 0.3,
             hmax: 0.6,
             rescue: 6,
+            rings: usize::MAX,
+            max_ring: 7,
+            hold_seams: false,
             passes: 30,
             tol_wall: 0.0002,
             tol_free: 0.0002,
@@ -127,12 +137,13 @@ fn dirs() -> Vec<[f64; 3]> {
 
 // AI-FUNC-SUMMARY:
 // Purpose: Find the surface nodes of a fresh patch: a node with a face between two regions or a free face is a wall node. A wall node is
-//   fixed when it lies on more than one kind of surface (a triple line), on a face between two non-matrix regions (an existing seam),
-//   or when its surface triangles do not form a manifold fan.
+//   fixed when its surface triangles do not form a manifold fan; a node on more than one kind of surface (a triple line) is a line node
+//   (v3: not moved, collapsed only along the line; with hold_seams it is fixed as in v2).
+//   A node inside a seam (faces between the same two non-matrix regions only) is free to move on the seam (v3).
 // Inputs: the patch, the matrix region label.
 // Returns: (wall nodes, nodes newly fixed).
 // Side effects: Sets wall and fix flags on the patch.
-pub fn tag_walls(p: &mut LocalPatch, matrix: i64) -> (usize, usize) {
+pub fn tag_walls(p: &mut LocalPatch, matrix: i64, hold_seams: bool) -> (usize, usize) {
     let (mut walls, mut fixed) = (0, 0);
     for n in 0..p.x.len() as u32 {
         if p.n2t[n as usize].is_empty() {
@@ -147,8 +158,12 @@ pub fn tag_walls(p: &mut LocalPatch, matrix: i64) -> (usize, usize) {
         if p.fix[n as usize] {
             continue;
         }
-        let seam = pairs.iter().any(|q| q.0 != VOID && q.0 != matrix && q.1 != matrix);
-        if pairs.len() > 1 || seam || !p.fan(&[n], matrix).2 {
+        let seam = hold_seams && pairs.iter().any(|q| q.0 != VOID && q.0 != matrix && q.1 != matrix);
+        if pairs.len() > 1 && !hold_seams {
+            // a line node: never moved (smooth skips it), collapsed only along an edge that lies in every surface it is on
+            p.line[n as usize] = true;
+            fixed += 1;
+        } else if pairs.len() > 1 || seam || !p.fan(&[n], matrix).2 {
             p.fix[n as usize] = true;
             fixed += 1;
         }
@@ -313,10 +328,10 @@ pub fn size_reference(p: &LocalPatch, matrix: i64) -> f64 {
 //   the node v, the surface triangles at u and v before the collapse (None when u is not a wall node), the reference surface.
 // Returns: true to keep the collapse.
 // Side effects: None.
-// Notes: Refuses a face shared by more than two cells, a face between two regions that is not a surface facet (one side matrix or free,
-//   all nodes wall nodes), and, for a wall node u, surface triangles at v that are not a manifold fan or do not keep the geometry (geom_ok).
+// Notes: Refuses a face shared by more than two cells, a face between two regions whose nodes are not all wall nodes, a face at v between
+//   two non-matrix regions unless the removed node was on that seam (`upairs`, its region pairs before), and, for a wall node u, surface triangles at v that are not a manifold fan or do not keep the geometry (geom_ok).
 #[allow(clippy::too_many_arguments)]
-fn check(p: &LocalPatch, moved: &[u32], qold: (f64, f64), prm: &CleanParams, improve: bool, v: u32, pre: Option<&(Vec<Tri>, Vec<bool>)>, refs: &RefSurface) -> bool {
+fn check(p: &LocalPatch, moved: &[u32], qold: (f64, f64), prm: &CleanParams, improve: bool, v: u32, pre: Option<&(Vec<Tri>, Vec<bool>)>, refs: &RefSurface, upairs: &[(i64, i64)]) -> bool {
     let mut qn = f64::INFINITY;
     for &i in moved {
         qn = qn.min(p.q(&p.tets[i as usize], p.reg[i as usize]));
@@ -342,7 +357,9 @@ fn check(p: &LocalPatch, moved: &[u32], qold: (f64, f64), prm: &CleanParams, imp
             }
             if let Some(&j) = other.first() {
                 let r2 = p.reg[j as usize];
-                if r2 != r && ((r != prm.matrix && r2 != prm.matrix) || !g.iter().all(|&n| p.wall[n as usize])) {
+                // a face between two non-matrix regions is kept only where the removed node was on that seam already (a film is never closed)
+                let seam_new = r != prm.matrix && r2 != prm.matrix && g.contains(&v) && !upairs.contains(&if r < r2 { (r, r2) } else { (r2, r) });
+                if r2 != r && (seam_new || !g.iter().all(|&n| p.wall[n as usize])) {
                     return false;
                 }
             }
@@ -386,7 +403,8 @@ fn try_collapse(p: &mut LocalPatch, a: u32, b: u32, prm: &CleanParams, improve: 
         let (t, f, _) = fan_pts(p, &[a, b], prm.matrix);
         (t, f)
     });
-    p.collapse(a, b, |q, m, qo| check(q, m, qo, prm, improve, b, pre.as_ref(), refs))
+    let upairs = p.node_pairs(a);
+    p.collapse(a, b, |q, m, qo| check(q, m, qo, prm, improve, b, pre.as_ref(), refs, &upairs))
 }
 
 // AI-FUNC-SUMMARY:
@@ -394,13 +412,13 @@ fn try_collapse(p: &mut LocalPatch, a: u32, b: u32, prm: &CleanParams, improve: 
 //   smooth reference surface and moves only when its surface triangles keep the geometry (geom_ok).
 // Inputs: the patch, the reference surface, parameters, the pattern-search directions.
 // Returns: number of nodes moved.
-// Side effects: Moves nodes (never a fixed one); counts them in ops.smooth.
+// Side effects: Moves nodes (never a fixed one, and with `active` only the flagged ones and nodes added since); counts them in ops.smooth.
 // Notes: Nodes in index order, each seeing the moves before it. A star whose worst q stays below qbad is searched by a shrinking
 //   pattern (26 directions, steps 0.3 / 0.15 / 0.07 / 0.03 of the mean neighbour distance, up to three moves per step).
-fn smooth(p: &mut LocalPatch, refs: &RefSurface, prm: &CleanParams, dirs: &[[f64; 3]]) -> usize {
+fn smooth(p: &mut LocalPatch, refs: &RefSurface, prm: &CleanParams, dirs: &[[f64; 3]], active: Option<&[bool]>) -> usize {
     let mut n_moved = 0;
     for n in 0..p.x.len() {
-        if p.n2t[n].is_empty() || p.fix[n] {
+        if p.n2t[n].is_empty() || p.fix[n] || p.line[n] || active.is_some_and(|a| n < a.len() && !a[n]) {
             continue;
         }
         let star: Vec<([u32; 4], i64)> = p.star(n as u32).iter().map(|&i| (p.tets[i as usize], p.reg[i as usize])).collect();
@@ -522,6 +540,32 @@ pub fn region_quality(p: &LocalPatch, prm: &CleanParams) -> (usize, f64, f64, f6
     (over, ar, dm, h)
 }
 
+// AI-FUNC-SUMMARY: Per node whether it is within prm.rings rings of cells of a live cell with q < qbad (None for the whole patch, rings = usize::MAX); returns Option<Vec<bool>>; side effects: none.
+fn active_nodes(p: &LocalPatch, prm: &CleanParams) -> Option<Vec<bool>> {
+    if prm.rings == usize::MAX {
+        return None;
+    }
+    let mut on = vec![false; p.x.len()];
+    for (i, t) in p.tets.iter().enumerate() {
+        if p.alive[i] && p.q(t, p.reg[i]) < prm.qbad {
+            for &n in t {
+                on[n as usize] = true;
+            }
+        }
+    }
+    for _ in 0..prm.rings {
+        let prev = on.clone();
+        for (i, t) in p.tets.iter().enumerate() {
+            if p.alive[i] && t.iter().any(|&n| prev[n as usize]) {
+                for &n in t {
+                    on[n as usize] = true;
+                }
+            }
+        }
+    }
+    Some(on)
+}
+
 // AI-FUNC-SUMMARY: Number of live cells over the hard AR ceiling or not positive; returns usize; side effects: none.
 fn hard_count(p: &LocalPatch, prm: &CleanParams) -> usize {
     (0..p.tets.len()).filter(|&i| p.alive[i] && !(p.q_ar(&p.tets[i]) >= prm.qhard)).count()
@@ -574,6 +618,7 @@ fn drop_unused(p: LocalPatch, n_in: usize) -> LocalPatch {
             q.gap.push(p.gap[n]);
             q.fold.push(p.fold[n]);
             q.keep.push(p.keep[n]);
+            q.line.push(p.line[n]);
         }
     }
     for i in 0..p.tets.len() {
@@ -629,7 +674,8 @@ fn split_edge(p: &mut LocalPatch, a: u32, b: u32, refs: &RefSurface, prm: &Clean
 
 // AI-FUNC-SUMMARY:
 // Purpose: Repair one patch by local operations only: per pass, collapse every edge shorter than beta x h0 (shortest first, the freer node goes),
-//   collapse an edge of each cell with q < qbad when the star's worst cell gets better, flip (3-2, 2-3, 4-4) round those cells, then move nodes;
+//   collapse an edge of each cell with q < qbad when the star's worst cell gets better, flip (3-2, 2-3, 4-4, edge removal for rings up to max_ring) round those cells, then move nodes
+//   (with `rings` set, short edges and node moves only within that many rings of the cells with q < qbad, so good cells elsewhere in the patch stay as they are);
 //   when a pass removes no node and gains nothing measurable, bisect the longest edge (longer than hmax x h0) of the cells still below a threshold, up to `rescue` times
 //   (a node added that way is not collapsed again; on a surface it is put on the reference surface).
 // Inputs: local node positions, cells, region label per cell (the matrix label marks the film phase), fixed flag per node, what the patch knows of the surfaces, parameters.
@@ -652,10 +698,10 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
     let refs = &surf.refs;
     let n_in = tets.len();
     p.crit = Some(Crit { min_dihedral: prm.min_dihedral, min_height: prm.min_height, qlimit: prm.qlimit, qhard: prm.qhard });
-    let (wall_nodes, seam_fixed) = tag_walls(&mut p, prm.matrix);
+    let (wall_nodes, seam_fixed) = tag_walls(&mut p, prm.matrix, prm.hold_seams);
     let h0 = size_reference(&p, prm.matrix);
     let dirs = dirs();
-    let rank = |p: &LocalPatch, n: u32| usize::from(p.wall[n as usize]) + if p.fix[n as usize] { 10 } else { 0 };
+    let rank = |p: &LocalPatch, n: u32| usize::from(p.wall[n as usize]) + if p.fix[n as usize] { 10 } else if p.line[n as usize] { 5 } else { 0 };
     let mut best = region_quality(&p, prm);
     let mut best_hard = hard_count(&p, prm);
     let mut best_state = p.clone();
@@ -666,7 +712,9 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
     for pass in 1..=prm.passes {
         passes = pass;
         let (c0, f0, s0) = (p.ops.collapse, p.ops.flip, p.ops.smooth);
-        let mut short: Vec<(f64, u32, u32)> = p.edges().into_iter().map(|(u, v)| (p.length(u, v), u, v)).filter(|e| e.0 < prm.beta * local_size(&p, e.1, e.2, h0)).collect();
+        let active = active_nodes(&p, prm);
+        let act = |n: u32| active.as_ref().is_none_or(|a| a[n as usize]);
+        let mut short: Vec<(f64, u32, u32)> = p.edges().into_iter().filter(|e| act(e.0) && act(e.1)).map(|(u, v)| (p.length(u, v), u, v)).filter(|e| e.0 < prm.beta * local_size(&p, e.1, e.2, h0)).collect();
         short.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
         for (_, u, v) in short {
             if !p.has_edge(u, v) {
@@ -704,9 +752,10 @@ pub fn clean_patch(x: &[[f64; 3]], tets: &[[u32; 4]], reg: &[i64], fixed: &[bool
             let _ = EDGES.iter().any(|e| p.flip32(t[e[0]], t[e[1]]))
                 || LFACES.iter().any(|f| p.flip23(t[f[0]], t[f[1]], t[f[2]]))
                 || EDGES.iter().any(|e| p.flip44(t[e[0]], t[e[1]]))
+                || (prm.max_ring > 4 && EDGES.iter().any(|e| p.remove_edge(t[e[0]], t[e[1]], prm.max_ring)))
                 || (prm.surface_swap && EDGES.iter().any(|e| try_surface_swap(&mut p, t[e[0]], t[e[1]], prm, refs)));
         }
-        smooth(&mut p, refs, prm, &dirs);
+        smooth(&mut p, refs, prm, &dirs, active.as_deref());
         let now = region_quality(&p, prm);
         let n_col = p.ops.collapse - c0;
         let hard = hard_count(&p, prm);

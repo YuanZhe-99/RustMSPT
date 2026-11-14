@@ -1,5 +1,5 @@
 // Tets of one patch with the local operations of the local-cut repair (tet-repair mode: local):
-// edge split, edge collapse with checks, flips 3-2 / 4-4 / 2-3 inside one region, and the quality q.
+// edge split, edge collapse with checks, flips 3-2 / 4-4 / 2-3 and edge removal (rings of 5 to 7) inside one region, and the quality q.
 // Port of class Patch of Cohesive-Layer-Simulation code/mesh/seam_local_cut.py.
 
 use super::refsurf::VOID;
@@ -124,6 +124,8 @@ pub struct LocalPatch {
     pub strict: f64,
     // node added by a split of this clean-up: never collapsed away (a refinement must not be undone one node at a time)
     pub keep: Vec<bool>,
+    // node on a line where surfaces of different kinds meet (v3): never moved, but it may be collapsed along the line
+    pub line: Vec<bool>,
     // region whose cells get the thin-film height target (the matrix); i64::MAX: none
     pub film: i64,
     pub crit: Option<Crit>,
@@ -152,6 +154,7 @@ impl LocalPatch {
             fold: vec![false; x.len()],
             strict: 1.0,
             keep: vec![false; x.len()],
+            line: vec![false; x.len()],
             film: i64::MAX,
             crit: None,
             ops: Ops::default(),
@@ -402,9 +405,10 @@ impl LocalPatch {
 
     // AI-FUNC-SUMMARY:
     // Purpose: The surface triangles at the given nodes: faces between two regions and free faces, each once, oriented out of the
-    //   non-matrix cell (into the matrix) or out of the mesh.
+    //   non-matrix cell (into the matrix; a seam between two non-matrix regions: out of the one with the smaller label) or out of the mesh.
     // Inputs: the nodes, the matrix label.
-    // Returns: (triangles as node triples, free flag of each, manifold): manifold is false when an edge at one of the nodes (not both ends fixed) has other than two of these triangles.
+    // Returns: (triangles as node triples, free flag of each, manifold): manifold is false when an edge at one of the nodes (not both ends fixed) has other than two of these
+    //   triangles of one kind (region pair), unless it joins two line nodes and has one triangle of each of three or more kinds (an edge of the line).
     // Side effects: None. Triangles in ascending order of their sorted nodes.
     pub fn fan(&self, nodes: &[u32], matrix: i64) -> (Vec<[u32; 3]>, Vec<bool>, bool) {
         let mut by: Vec<([u32; 3], u32, usize)> = Vec::new();
@@ -427,6 +431,7 @@ impl LocalPatch {
         }
         by.sort_unstable();
         let (mut tris, mut free) = (Vec::new(), Vec::new());
+        let mut kinds: Vec<(i64, i64)> = Vec::new();
         let oriented = |i: u32, fi: usize| -> [u32; 3] {
             // LFACES point into the cell for a positive cell: reverse to point out of it
             let t = &self.tets[i as usize];
@@ -442,21 +447,23 @@ impl LocalPatch {
             if e - k == 2 {
                 let (ra, rb) = (self.reg[by[k].1 as usize], self.reg[by[k + 1].1 as usize]);
                 if ra != rb {
-                    let s = if ra == matrix { k + 1 } else { k };
+                    let s = if ra == matrix || (rb != matrix && rb < ra) { k + 1 } else { k };
                     tris.push(oriented(by[s].1, by[s].2));
                     free.push(false);
+                    kinds.push(pair(ra, rb));
                 }
             } else if e - k == 1 && self.is_free(&by[k].0) {
                 tris.push(oriented(by[k].1, by[k].2));
                 free.push(true);
+                kinds.push(pair(self.reg[by[k].1 as usize], VOID));
             }
             k = e;
         }
-        let mut edges: Vec<(u32, u32)> = Vec::new();
-        for g in &tris {
+        let mut edges: Vec<((u32, u32), (i64, i64))> = Vec::new();
+        for (g, kd) in tris.iter().zip(&kinds) {
             for (a, b) in [(g[0], g[1]), (g[1], g[2]), (g[2], g[0])] {
                 if nodes.contains(&a) || nodes.contains(&b) {
-                    edges.push(if a < b { (a, b) } else { (b, a) });
+                    edges.push((if a < b { (a, b) } else { (b, a) }, *kd));
                 }
             }
         }
@@ -465,12 +472,15 @@ impl LocalPatch {
         let mut k = 0;
         while k < edges.len() {
             let mut e = k;
-            while e < edges.len() && edges[e] == edges[k] {
+            while e < edges.len() && edges[e].0 == edges[k].0 {
                 e += 1;
             }
             // an edge with both ends fixed may have cells outside the patch: not judged
-            let (a, b) = edges[k];
-            if e - k != 2 && !(self.fix[a as usize] && self.fix[b as usize]) {
+            let (a, b) = edges[k].0;
+            // two triangles of one kind, or (an edge of a line between two line nodes) one triangle of each of several kinds
+            let one_kind = edges[k..e].iter().all(|q| q.1 == edges[k].1);
+            let on_line = self.line[a as usize] && self.line[b as usize] && e - k > 2 && edges[k..e].windows(2).all(|w| w[0].1 != w[1].1);
+            if !((one_kind && e - k == 2) || on_line) && !(self.fix[a as usize] && self.fix[b as usize]) {
                 manifold = false;
             }
             k = e;
@@ -490,6 +500,7 @@ impl LocalPatch {
         self.n2t.push(Vec::new());
         self.fix.push(false);
         self.keep.push(true);
+        self.line.push(false);
         let around = self.around(u, v);
         self.wall.push(!pairs.is_empty());
         self.bnd.push(pairs.iter().any(|q| q.0 == VOID || q.1 == VOID));
@@ -677,6 +688,101 @@ impl LocalPatch {
             }
         }
         false
+    }
+
+    // AI-FUNC-SUMMARY:
+    // Purpose: Remove the edge u-v when 5 to max_ring cells of one region surround it: the cells are replaced by the cells on the best
+    //   triangulation of their ring (each ring triangle joined to u and to v), 2 (n - 2) cells for n.
+    // Inputs: the edge, the largest ring taken (at most 7: 42 triangulations).
+    // Returns: true when done.
+    // Side effects: On success replaces the cells; otherwise none.
+    // Notes: A triangulation is skipped when one of its diagonals is an edge already or a new cell is not positive; the one with the best
+    //   worst cell is taken, and only when that beats the worst cell before (swap). No node is added, moved or removed; the edge must be
+    //   interior to its region (a closed ring). Rings of 3 and 4 are flip32 and flip44.
+    pub fn remove_edge(&mut self, u: u32, v: u32, max_ring: usize) -> bool {
+        let ids = self.around(u, v);
+        let n = ids.len();
+        if n < 5 || n > max_ring.min(7) || !self.one_region(&ids) {
+            return false;
+        }
+        let mut left: Vec<[u32; 2]> = ids
+            .iter()
+            .map(|&i| {
+                let o: Vec<u32> = self.tets[i as usize].iter().copied().filter(|&m| m != u && m != v).collect();
+                [o[0], o[1]]
+            })
+            .collect();
+        let first = left.remove(0);
+        let mut ring = vec![first[0], first[1]];
+        while !left.is_empty() {
+            let last = *ring.last().unwrap();
+            let Some(k) = left.iter().position(|q| q.contains(&last)) else {
+                return false;
+            };
+            let nxt = left.remove(k);
+            ring.push(if nxt[1] == last { nxt[0] } else { nxt[1] });
+        }
+        if ring.len() != n + 1 || ring[0] != ring[n] {
+            return false;
+        }
+        ring.pop();
+        let r = self.reg[ids[0] as usize];
+        let mut qo = f64::INFINITY;
+        for &i in &ids {
+            qo = qo.min(self.q(&self.tets[i as usize], r));
+        }
+        // triangulations of the chain i..=j of ring positions (the polygon closed by the chord j-i)
+        fn fill(i: usize, j: usize) -> Vec<Vec<[usize; 3]>> {
+            if j < i + 2 {
+                return vec![Vec::new()];
+            }
+            let mut out = Vec::new();
+            for k in (i + 1)..j {
+                for a in fill(i, k) {
+                    for b in fill(k, j) {
+                        let mut t = a.clone();
+                        t.push([i, k, j]);
+                        t.extend(b);
+                        out.push(t);
+                    }
+                }
+            }
+            out
+        }
+        let mut best: Option<(f64, Vec<[u32; 4]>)> = None;
+        'opt: for opt in fill(0, n - 1) {
+            let mut cells = Vec::with_capacity(2 * (n - 2));
+            let mut q = f64::INFINITY;
+            for g in &opt {
+                for (a, b) in [(g[0], g[1]), (g[1], g[2]), (g[0], g[2])] {
+                    let d = b - a;
+                    if d != 1 && d != n - 1 && self.has_edge(ring[a], ring[b]) {
+                        continue 'opt;
+                    }
+                }
+                for apex in [u, v] {
+                    let mut t = [ring[g[0]], ring[g[1]], ring[g[2]], apex];
+                    if self.vol(&t) < 0.0 {
+                        t.swap(0, 1);
+                    }
+                    if !(self.vol(&t) > 0.0) {
+                        continue 'opt;
+                    }
+                    q = q.min(self.q(&t, r));
+                    if !(q > qo) {
+                        continue 'opt;
+                    }
+                    cells.push(t);
+                }
+            }
+            if best.as_ref().is_none_or(|b| q > b.0) {
+                best = Some((q, cells));
+            }
+        }
+        let Some((_, cells)) = best else {
+            return false;
+        };
+        self.swap(&ids, &cells, r)
     }
 
     // AI-FUNC-SUMMARY: Flip 2-3: the two cells on the face a-b-c (one region) become three round the edge joining their apexes; returns true when done; side effects: edits the patch on success.

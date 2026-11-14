@@ -46,7 +46,7 @@ Documentation lives in three tiers, each answering a different question:
 | Function-level contract | `docs/en-us/reference/*.md` (21 files + `function-index.md`) | What exactly does *this function* take, return, and mutate? |
 | Implementation | `src/*.rs`, with inline `// AI-FUNC-SUMMARY` comments above almost every function | What does the code actually do, line by line? |
 
-**Master lookup table:** [`docs/en-us/reference/function-index.md`](docs/en-us/reference/function-index.md) lists every documented function, struct, enum, and constant (688 rows) with its source location and a one-line summary, compiled from the `## Index` table at the top of each reference doc. If you know a function's name but not which file documents it, search this file first.
+**Master lookup table:** [`docs/en-us/reference/function-index.md`](docs/en-us/reference/function-index.md) lists every documented function, struct, enum, and constant (690 rows) with its source location and a one-line summary, compiled from the `## Index` table at the top of each reference doc. If you know a function's name but not which file documents it, search this file first.
 
 **Topic → doc mapping.** If you don't know the function name either, start from what you're trying to understand:
 

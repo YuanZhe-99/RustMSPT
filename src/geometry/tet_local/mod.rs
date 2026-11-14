@@ -1,5 +1,8 @@
 // tet-repair mode: local. Rounds of disjoint patches round the densest clusters of bad cells, each repaired by local
 // operations only (cleanup::clean_patch) with its border fixed, the patches of a round in parallel.
+// v3 (2026-11-13): one repair for free surfaces, matrix films and seams between two non-matrix regions. Seam faces are part of the
+// reference surface and seam nodes move on it (v2 held them); a patch's clean-up acts only near its bad cells (active_rings), so good
+// cells in the patch stay; edge removal for rings of 5 to 7 cells; a patch that made progress may be seeded again.
 // v2 (2026-11-12): material interfaces and free faces keep their geometry. A reference surface (refsurf) is built once
 // from the input; interface and free-face nodes sit on it, and a move or collapse of such a node is kept only when the
 // surface triangles stay within the tolerance of it both ways. Free-face nodes may slide (slide_boundary). In a film
@@ -43,6 +46,15 @@ pub struct LocalRepairParams {
     pub fold_factor: f64,
     // ... and free triangles at a fold may leave the reference surface by fold_tol (when larger than boundary_tol)
     pub fold_tol: f64,
+    // v3: the clean-up of a patch acts within this many rings of cells of its bad cells (usize::MAX: the whole patch)
+    pub active_rings: usize,
+    // v3: how many times a stalled patch may bisect the longest edges of its bad cells (0: the repair never adds a node)
+    pub rescue_rounds: usize,
+    // v3: largest ring of cells round an edge that edge removal takes (4: off)
+    pub edge_ring: usize,
+    // v3: hold seam nodes (as v2); seed again where a patch made progress
+    pub hold_seams: bool,
+    pub retry: bool,
 }
 
 impl LocalRepairParams {
@@ -67,6 +79,11 @@ impl LocalRepairParams {
             fold_deg: 0.0,
             fold_factor: 0.6,
             fold_tol: 0.0,
+            active_rings: 1,
+            rescue_rounds: 6,
+            edge_ring: 7,
+            hold_seams: false,
+            retry: true,
         }
     }
 
@@ -81,6 +98,10 @@ impl LocalRepairParams {
         c.seconds = self.patch_seconds;
         c.max_growth = self.max_growth;
         c.matrix = self.matrix_density;
+        c.rings = self.active_rings;
+        c.rescue = self.rescue_rounds;
+        c.max_ring = self.edge_ring;
+        c.hold_seams = self.hold_seams;
         c
     }
 }
@@ -440,7 +461,7 @@ fn choose_patches(x: &[[f64; 3]], t: &[[u32; 4]], density: &[i64], hold: &[bool]
 // Returns: LocalRepaired; an error for ragged arrays or an index out of range.
 // Side effects: Prints one progress line per round to stderr. Uses the current Rayon pool.
 // Notes: Held nodes (on a face that belongs to one cell only, or fixed) never move and are never removed. A bad cell within half a radius
-//   of an earlier patch centre does not seed again. Stops when no bad cell can seed, after max_rounds, or after total_seconds (checked
+//   of the centre of an earlier patch that removed no bad cell does not seed again (v3; v2: of any earlier patch). Stops when no bad cell can seed, after max_rounds, or after total_seconds (checked
 //   between rounds). Deterministic for a given input unless a time cap stops a patch or the run.
 pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool], prm: &LocalRepairParams) -> Result<LocalRepaired> {
     let t0 = Instant::now();
@@ -511,10 +532,10 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
         let mut reports = Vec::with_capacity(jobs.len());
         for (k, (job, res)) in jobs.iter().zip(results).enumerate() {
             let name = format!("r{rnd}p{}", k + 1);
-            centres.push(job.centre);
             let (xn, tn, rn, info) = match res {
                 Ok(v) => v,
                 Err(why) => {
+                    centres.push(job.centre);
                     eprintln!("[tet-repair local]   {name}: FAILED {why}; patch left as it was");
                     reports.push(PatchReport { name, centre: job.centre, cells_in: job.cells.len(), cells_out: job.cells.len(), bad_in: job.bad_in, bad_out: job.bad_in, failed: Some(why), info: None });
                     continue;
@@ -543,6 +564,10 @@ pub fn repair_local(points: &[f64], tets: &[u32], density: &[i64], fixed: &[bool
             }
             for &i in &job.cells {
                 keep[i as usize] = false;
+            }
+            // a patch that removed no bad cell is not seeded there again; one that did may be (v3: retry while it pays)
+            if !prm.retry || bad_out >= job.bad_in {
+                centres.push(job.centre);
             }
             reports.push(PatchReport { name, centre: job.centre, cells_in: job.cells.len(), cells_out: tn.len(), bad_in: job.bad_in, bad_out, failed: None, info: Some(info) });
         }

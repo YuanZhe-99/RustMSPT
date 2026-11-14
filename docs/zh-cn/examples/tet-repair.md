@@ -141,9 +141,24 @@ tet_repair:
   cpu_max: 6
   # 默认值：ar_ceiling 2 x limit, max_rounds 12, max_patches 64, patch_seconds 600,
   #           total_seconds 5400, max_growth 6, matrix_density 1000,
-  #           curve_max = local_surface_tol, feature_angle 30
+  #           curve_max = local_surface_tol, feature_angle 30,
+  #           v3: active_rings 1（1000 或更大：整个补丁）, rescue_rounds 6（0：从不加节点）,
+  #           edge_ring 7（4：不做棱移除）, seams move（hold：缝上节点固定，同 v2）, retry true
   # 局部模式不读取 surface_tol（v2）；它属于 smooth 模式
 ```
+
+版本 3（`tet-repair-local-v3`，2026-11-13）增加键 `active_rings`、`rescue_rounds`、`edge_ring`、`seams` 和 `retry`（默认值见上），并把两个非基体区域之间的缝当作表面。2026-11-13 在 Cohesive-Layer 的输入上实测（6 线程；limit 5；前两行 `min_dihedral` 10、`min_height` 0.02）：
+
+| 输入 | 单元 | 版本 | 坏单元 修复前 -> 后 | 最大 AR | 被替换单元 | 新增节点 | 耗时 | 膜厚变化最大值 |
+|---|---|---|---|---|---|---|---|---|
+| 倾斜 10.00 % 重启 | 477,096 | v2 | 1,593 -> 84 | 9.21 | 41,648 | +245 | 66 s | 0.18 nm |
+| 倾斜 10.00 % 重启 | 477,096 | v3（默认） | 1,593 -> 7 | 6.08 | 27,297 | +74 | 32 s | 0.11 nm |
+| 竖直 5.98 %，折痕保护（`fold_angle` 30，`fold_tol` 0.01） | 455,935 | v2 | 635 -> 28 | 9.71 | 31,628 | +430 | 71 s | 0.35 nm |
+| 竖直 5.98 %，折痕保护 | 455,935 | v3（默认） | 635 -> 39 | 9.71 | 17,354 | +140 | 28 s | 0.36 nm |
+| 带新缝的网格（颗粒 Merge），`min_height` 0.005 | 461,898 | v2 | 47 -> 13 | 6.66 | | | | |
+| 带新缝的网格，`min_height` 0.005 | 461,898 | v3 | 47 -> 4 | 5.40 | | | | |
+
+三个算例中都没有翻转单元，也没有 AR 超过 10 的单元；界面和孔壁保持在与 v2 相同的容差之内。`active_rings: 1000` 时，v3 在前两个输入上分别剩 8 和 39 个坏单元，替换 38,891 和 31,680 个单元：质量相同，动的单元更多，所以默认取 1。v3 尚未移植到 YAFEQ / simHelper 的对应实现；线节点只有在线保持在界面容差之内时才被塌缩，所以弯曲的线很少被粗化。
 
 版本 2（`tet-repair-local-v2`）用上面的配置在 Cohesive-Layer 的两个算例上实测（limit 5，`min_dihedral` 10，`min_height` 0.02，`radius` 0.5，6 线程）：竖直布局 455,935 个单元，602 个坏单元 -> 28（0 个翻转，0 个超过 AR 10，最大 AR 9.71，150 个薄膜单元），50 s；倾斜布局 470,008 个单元，1,986 个坏单元 -> 31（0 个翻转，0 个超过 AR 10，最大 AR 8.25），41 s。界面节点距输入表面在 0.2 nm 之内，面探针在 0.5 nm 之内，SiC 体积相对变化 1e-6，两次运行结果相同。下面的输出和报告来自 **v1**（`tet-repair-local-v1`，其他输入网格，没有参考表面），算例为 Cohesive-Layer 倾斜 5 % 交接网格（477,302 个单元，2,274 个坏单元；长度单位 µm）；v2 另在 `before` / `after` 中报告 `thin_film`、`over_limit`、`dihedral_under`，并在每个补丁中报告 `stopped_by_growth` / `wall_nodes`：
 
