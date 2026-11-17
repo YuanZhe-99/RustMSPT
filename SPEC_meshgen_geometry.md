@@ -1,6 +1,6 @@
 # SPEC — Mesh generation: geometry and topology freeze (subtask G0-1)
 
-**Status:** frozen (rev 1.7.3, 2026-11-06: §15A, the three surfaces of an approximate profile, proposed, plan LS-1; rev 1.7.2, 2026-11-06 — recorded, as built, plan LS-0..LS-5: the spatial field takes no gap (LFS) sources (§11.1, D-48), the lattice's last node per axis is the domain face exactly (§3.1, D-49), §7.1 also offers a cell holding an input vertex (D-50), the face triangulation never flips straight back (§7.4, D-51), a box-plane sample is classified just inside the domain (§7.6, D-52); no frozen table changed. rev 1.7.1, 2026-10-17 — recorded, not yet the M-0.2 rev 1.8: the background octree is stretched per axis so whole cells tile the domain (§3.1, D-45), one component per body of a file (§9, D-46), sheets constrain §7.4 (D-47). rev 1.7, 2026-09-26 — plan M-1.7 / D-9 / R-E5: the plain-leaf template becomes the 5-tet parity checkerboard and Rule T5 replaces Rule D (§2.2–§2.4, §3.4–§3.7); plan M-1.8's resolution ladder moves the octree root to `h_bg·2^m` (§3.1 note); S-53's refuted rationale is corrected. rev 1.6, 2026-09-23 — audited clause by clause against the code at `891badc`; §0 gains `[R1]` and re-states the two items that were left unfrozen; §1, §3–§9, §11 and §12 gain as-built notes; §5.4, §7.7, §8.3 and §8.4 are new (as built); §13 gains a status column; §14 [11] is the audit record; §15 gains D-17..D-43 and its open-item list is re-stated. No frozen *table* changed. rev 1.5; §7.1's triage widened 2026-08-20 — a cell the surface's trace crosses is offered §7.2 ahead of §6's table, additive, see the note there; rev 1.4: §1.2 gained Rule K-O on 2026-07-31 — an ordering key must separate the nodes it orders, which the weld grid does not for constructed crossings — see §14 [10] and §15 D-16; G2-3 degeneracy boundary and C10 ownership clarified 2026-07-28; §3.7's informative quality prediction corrected 2026-07-30 — see the note there and §14 [8]; §8.2's informative measured band-cell row corrected 2026-07-31 — see the note there and §14 [9]). Normative for all `src/meshgen/` work.
+**Status:** frozen (rev 1.7.4, 2026-11-16 — editorial: the status line becomes a revision table, an as-built box is added, §15A is re-labelled and moved after §15; no rule, table or constant changed. Revision history: Appendix R).  Normative for all `src/meshgen/` work.
 **Date:** 2026-07-31 (rev 1.6: 2026-09-23)
 **Subtask:** G0-1 (Phase G0, tier T3) of [`PLAN_mesh_generation.md`](PLAN_mesh_generation.md); the rev 1.6 audit is that plan's M-0.1.
 **Scope (from the plan's G0-1 acceptance):** Freudenthal node orderings +
@@ -25,6 +25,22 @@ Every numeric table in this document was machine-checked before being written;
 the verification record, with the programs' actual output, is §14. Where this
 document deviates from the reference implementation or sharpens the plan's prose, the
 deviation is listed in §15 — nothing is changed silently.
+
+> **As-built status at rev 1.7.4 (2026-11-16; the project paused on 2026-11-08 at `7a3b29d`).**
+> This box says where the code stands against this document; it is informative and is the one
+> place to update when that changes. Current project state: plan Part 0; open problems: plan §14.
+>
+> | Part | Code | Standing |
+> |---|---|---|
+> | §1–§6 conventions, lattice, fans, quads/prisms, face-split and tet tables | `lattice.rs`, `cut.rs` | built as frozen (5-tet checkerboard since rev 1.7) |
+> | §7.1–§7.4 junction cells, local PLC mesher | `cut/`, `cdt.rs`, `facecache.rs` | **the only S8 path** since plan M-3.2: the prototype handles `RUSTMSPT_PLC_PASS` / `RUSTMSPT_CDT` named in §0 and §7 are deleted, and those passages are history |
+> | §7.6–§7.7 fallbacks, Requirement `[R1]` | `junction.rs`, `cut/assembly.rs` | **not yet met**: the facet-split fan is the working fallback; the whole-cell fan still takes a few cells (a9 25, p1 14, a8_r 3, a12 2, four cases 1 — plan M-2.3) |
+> | §8 band templates | `thin.rs` | built and tested, **not on the delivered path**: every escalated cell is offered §7.4 first (plan D-15, open) |
+> | §9 `resolve()`, §10 coincidence policy | `classify.rs`, `arrange.rs` | built; equal priorities reachable since 2026-08-07 |
+> | §11 S3↔S4 coupling | `sizing.rs`, `gapfield.rs` | the spatial field takes **no gap (LFS) sources** (D-48); the gap field still decides the thin regimes |
+> | §15A effective surface | `effective_surface.rs` | experimental, wired under `fidelity.strategy: feature_envelope` |
+> | **S9 quality improvement** | `improve.rs` (3,304 lines) | **has no section in any of the three specs.** Its rules (a node moves only inside the planes its faces span; no flip may create a tet with four corners on tagged surfaces; the dozen-plus operations of plan M-5.4) live in code, plan and `AGENTS.md` only. Writing it as §16 is part of plan M-0.2 (plan §14 A-5) |
+> | Pending revision | — | rev 1.8 = plan M-0.2, waiting on M-2 and M-5. D-45..D-52 are recorded as built, not yet folded into the sections they amend |
 
 ---
 
@@ -1931,17 +1947,6 @@ randomized (`a_graded_lattice_is_conforming_theorem_t1`), edge-only and non-cubi
 **unedited**.
 ---
 
-## 15A. The three surfaces of an approximate profile — proposed (rev 1.7.3, 2026-11-06, plan LS-1)
-
-Not implemented. `G_input` is the input files; `G_ref` is what S0–S2b make of them (this spec's
-§1–§10, unchanged); `G_eff` is a simplified surface built from `G_ref` (plan LS-2) under hard
-constraints — corners keep identity, position and material sectors; sharp edges, intersection
-curves, rims and contact boundaries keep a continuous chain with their endpoints, branches and
-radial order; planes and contacts keep both labels; topology is unchanged — and a two-sided
-bound (numerics §6A). Once built, `G_eff` replaces `G_ref` for **every** consumer from S3 to S9:
-S6, S7 and S8 must not cut against one surface and re-classify against another. The exact
-profile never builds `G_eff`.
-
 ## 15. Deviations and open items
 
 Deviations from the reference implementation or from the plan's rev-2 prose, each with
@@ -2031,3 +2036,39 @@ Open items explicitly **not** frozen here, with their owners (re-stated at rev 1
   object P3 and P4 are stated against.
 - G2-3 is closed by §10/§14. In-situ fallback rates remain diagnostics; changing
   the boundary or trigger list requires a new spec revision.
+
+## 15A. The three surfaces of an approximate profile — experimental (rev 1.7.3, 2026-11-06, plan LS-1; status re-stated rev 1.7.4)
+
+*Status (rev 1.7.4, 2026-11-16): built as an experiment and wired — `src/meshgen/effective_surface.rs`, selected by
+`fidelity.strategy: feature_envelope` (plan LS-2/LS-3; contracts §5.1). It is not the production profile, and it
+is **not** the approximate profile the M-5 quality work runs (`fidelity.mode: approximate` with no strategy, where
+no `G_eff` is built and S9 moves nodes within `δ`). The text below is the 2026-11-06 contract, unchanged.*
+
+`G_input` is the input files; `G_ref` is what S0–S2b make of them (this spec's
+§1–§10, unchanged); `G_eff` is a simplified surface built from `G_ref` (plan LS-2) under hard
+constraints — corners keep identity, position and material sectors; sharp edges, intersection
+curves, rims and contact boundaries keep a continuous chain with their endpoints, branches and
+radial order; planes and contacts keep both labels; topology is unchanged — and a two-sided
+bound (numerics §6A). Once built, `G_eff` replaces `G_ref` for **every** consumer from S3 to S9:
+S6, S7 and S8 must not cut against one surface and re-classify against another. The exact
+profile never builds `G_eff`.
+
+---
+
+## Appendix R. Revision history
+
+| Rev | Date | What |
+|---|---|---|
+| 1.7.4 | 2026-11-16 | editorial: revision table, as-built box, §15A re-labelled (experimental, wired) and moved after §15 |
+| 1.7.3 | 2026-11-06 | §15A, the three surfaces of an approximate profile (plan LS-1) |
+| 1.7.2 | 2026-11-06 | as built, plan LS-0..LS-5: D-48..D-52 |
+| 1.7.1 | 2026-10-17 | as built: D-45..D-47 |
+| 1.7 | 2026-09-26 | 5-tet parity checkerboard, Rule T5 replaces Rule D (plan M-1.7 / D-9) |
+| 1.6 | 2026-09-23 | clause-by-clause audit against `891badc`; `[R1]`; §5.4, §7.7, §8.3, §8.4; D-17..D-43 |
+| 1.5 | 2026-08-20 | §7.1 triage widened |
+| 1.4 | 2026-07-31 | Rule K-O (§1.2); earlier corrections of 2026-07-28..31 |
+| 1.0 | 2026-07-31 | frozen (G0-1) |
+
+**The status line as it stood before rev 1.7.4 (verbatim):**
+
+> frozen (rev 1.7.3, 2026-11-06: §15A, the three surfaces of an approximate profile, proposed, plan LS-1; rev 1.7.2, 2026-11-06 — recorded, as built, plan LS-0..LS-5: the spatial field takes no gap (LFS) sources (§11.1, D-48), the lattice's last node per axis is the domain face exactly (§3.1, D-49), §7.1 also offers a cell holding an input vertex (D-50), the face triangulation never flips straight back (§7.4, D-51), a box-plane sample is classified just inside the domain (§7.6, D-52); no frozen table changed. rev 1.7.1, 2026-10-17 — recorded, not yet the M-0.2 rev 1.8: the background octree is stretched per axis so whole cells tile the domain (§3.1, D-45), one component per body of a file (§9, D-46), sheets constrain §7.4 (D-47). rev 1.7, 2026-09-26 — plan M-1.7 / D-9 / R-E5: the plain-leaf template becomes the 5-tet parity checkerboard and Rule T5 replaces Rule D (§2.2–§2.4, §3.4–§3.7); plan M-1.8's resolution ladder moves the octree root to `h_bg·2^m` (§3.1 note); S-53's refuted rationale is corrected. rev 1.6, 2026-09-23 — audited clause by clause against the code at `891badc`; §0 gains `[R1]` and re-states the two items that were left unfrozen; §1, §3–§9, §11 and §12 gain as-built notes; §5.4, §7.7, §8.3 and §8.4 are new (as built); §13 gains a status column; §14 [11] is the audit record; §15 gains D-17..D-43 and its open-item list is re-stated. No frozen *table* changed. rev 1.5; §7.1's triage widened 2026-08-20 — a cell the surface's trace crosses is offered §7.2 ahead of §6's table, additive, see the note there; rev 1.4: §1.2 gained Rule K-O on 2026-07-31 — an ordering key must separate the nodes it orders, which the weld grid does not for constructed crossings — see §14 [10] and §15 D-16; G2-3 degeneracy boundary and C10 ownership clarified 2026-07-28; §3.7's informative quality prediction corrected 2026-07-30 — see the note there and §14 [8]; §8.2's informative measured band-cell row corrected 2026-07-31 — see the note there and §14 [9])

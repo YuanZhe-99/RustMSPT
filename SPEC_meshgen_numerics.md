@@ -1,6 +1,6 @@
 # SPEC — Mesh generation: numerical robustness freeze (subtask G0-2)
 
-**Status:** frozen (rev 1.3.2, 2026-11-06: §6A, the proposed error budget of an approximate profile, plan LS-1; rev 1.3.1, 2026-10-17; §6.1's G1 repair for converted inputs landed as the first piece of rev 1.4, 2026-10-19 — recorded, not yet the M-0.2 rev 1.4: S2's near-coplanar rule (D-27) and the rounding-collinear constraint split (D-28). rev 1.3, 2026-09-23 — audited against the code at `891badc`; §1.3 names every as-built constant outside the ladder; §1.5 freezes the four roles of a coordinate — identity key, ordering key, geometric coordinate, error metric; §6.1's certificate G1 is qualified for converted inputs (D-13); §10 gains the audit record; §11's open items are re-stated. rev 1.2; G2-3 boundary/default/C3 dual-ratio record added 2026-07-28). Normative for all `src/meshgen/` and
+**Status:** frozen (rev 1.3.3, 2026-11-16 — editorial: the status line becomes a revision table, an as-built box is added, §6A is re-labelled; no rule, table or constant changed. Revision history: Appendix R).  Normative for all `src/meshgen/` and
 `src/gpu/meshgen_*` work.
 **Date:** 2026-07-24 (rev 1.3: 2026-09-23)
 **Subtask:** G0-2 (Phase G0, tier T3) of [`PLAN_mesh_generation.md`](PLAN_mesh_generation.md); the rev 1.3 audit is that plan's M-0.1.
@@ -26,6 +26,18 @@ Every bound and rate below was measured against exact rational arithmetic or
 executed against the real crates before being written; the verification record
 is §10. Deviations from the plan's prose are in §11 — including one place where
 the plan's stated GPU certificate is not a certificate.
+
+> **As-built status at rev 1.3.3 (2026-11-16; the project paused on 2026-11-08 at `7a3b29d`).**
+> This box says where the code stands against this document; it is informative and is the one
+> place to update when that changes. Current project state: plan Part 0; open problems: plan §14.
+>
+> | Part | Standing |
+> |---|---|
+> | §1–§5 frame, tolerance ladder, predicates, tiers, constructions, registry keys | built as frozen; D-27 (S2 near-coplanar rule) and D-28 (rounding-collinear constraint split) are recorded and not yet folded in |
+> | §6 GPU margin certificates | one kernel exists: S6 parity (`src/gpu/s6_parity.rs`, plan GK-1), held decision-identical to the CPU under G1 rev 1.4. No other mesher stage has a GPU kernel (plan M-7, not started) |
+> | §6A approximate error budget | partly built: `δ_eff` is certified two-sided in `effective_surface.rs` and re-checked by `[V13]` (experimental `feature_envelope`); `δ_cond` is not measured, and `δ_move` is 0 there. The approximate profile the M-5 work runs (`fidelity.mode: approximate`, no strategy) is **outside this budget**: S9 moves nodes within `δ` against the input surface and `[V13]` reports the deviation as `V13.within_tolerance` |
+> | §8 determinism | holds on the matrix: byte-identical at 1 and 8 threads (`check_determinism.py`), S9 included |
+> | Pending revision | rev 1.4 = plan M-0.2. The S9 moves (plane-constrained smoothing, curve slides, pattern search) have no entry in §2's decision-site inventory (plan §14 A-5) |
 
 ---
 
@@ -617,9 +629,12 @@ in both modes.
 
 ---
 
-## 6A. Error budget of an approximate profile — proposed (rev 1.3.2, 2026-11-06, plan LS-1)
+## 6A. Error budget of an approximate profile — partly built (rev 1.3.2, 2026-11-06, plan LS-1; status re-stated rev 1.3.3)
 
-Not implemented; frozen here so the implementation (plan LS-2/LS-3) has one contract to meet.
+*Status (rev 1.3.3, 2026-11-16): `δ_eff` is built and certified (experimental `feature_envelope`); `δ_cond` and a non-zero
+`δ_move` are not. See the as-built box at the head. The text below is the 2026-11-06 contract, unchanged.*
+
+Frozen here so the implementation (plan LS-2/LS-3) has one contract to meet.
 `D` is the domain diagonal and `δ_total = fidelity.tolerance_frac · D` the user's bound. Three
 surfaces are kept apart and none is reconstructed from the output: `G_input` (the files, hashed),
 `G_ref` (conditioned, arranged, priority-resolved and box-clipped — geometry §15A) and `G_eff` (the
@@ -905,3 +920,20 @@ Open items handed on (re-stated at rev 1.3):
 - **In-situ DD/fallback rates beyond the G2-3 corpus** remain reporting metrics,
   not correctness gates. The boundary and named fallback triggers are frozen by
   the [G2-3] record above.
+
+---
+
+## Appendix R. Revision history
+
+| Rev | Date | What |
+|---|---|---|
+| 1.3.3 | 2026-11-16 | editorial: revision table, as-built box, §6A re-labelled (partly built) |
+| 1.3.2 | 2026-11-06 | §6A, error budget of an approximate profile (plan LS-1) |
+| 1.3.1 | 2026-10-17 / 10-19 | §6.1 G1 repair for converted inputs; D-27, D-28 recorded |
+| 1.3 | 2026-09-23 | audit against `891badc`; §1.3, §1.5; D-13 |
+| 1.2 | 2026-07-28 | G2-3 boundary/default/C3 dual-ratio record |
+| 1.0 | 2026-07-24 | frozen (G0-2) |
+
+**The status line as it stood before rev 1.3.3 (verbatim):**
+
+> frozen (rev 1.3.2, 2026-11-06: §6A, the proposed error budget of an approximate profile, plan LS-1; rev 1.3.1, 2026-10-17; §6.1's G1 repair for converted inputs landed as the first piece of rev 1.4, 2026-10-19 — recorded, not yet the M-0.2 rev 1.4: S2's near-coplanar rule (D-27) and the rounding-collinear constraint split (D-28). rev 1.3, 2026-09-23 — audited against the code at `891badc`; §1.3 names every as-built constant outside the ladder; §1.5 freezes the four roles of a coordinate — identity key, ordering key, geometric coordinate, error metric; §6.1's certificate G1 is qualified for converted inputs (D-13); §10 gains the audit record; §11's open items are re-stated. rev 1.2; G2-3 boundary/default/C3 dual-ratio record added 2026-07-28)

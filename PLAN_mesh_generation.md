@@ -1,107 +1,227 @@
-# PLAN v3 (rev 3.4) — mesh generation (`mesh` pipeline)
+# PLAN v3 (rev 3.5) — mesh generation (`mesh` pipeline)
 
-**Status: master plan of record from 2026-09-01.** **Committed once, on the
-owner's instruction of 2026-09-24, and to be destroyed when every subtask in §11 is done** (M-8.3):
-the specs, `AGENTS.md` and the docs are the durable record; this file is not. It replaces the previous
-`PLAN_mesh_generation.md` (10,490 lines: the rev-2 plan and 66 recorded steps), which was deleted
-on 2026-09-01 at the owner's instruction. Everything from it that this plan relies on is carried
-here: the findings and numbers it cites in **Appendix A** (keyed by the deleted file's section
-numbers, so a citation like *record §6.49* resolves to A-§6.49), and the design content that lived
-only there — stage designs S9–S11, the ID semantics not in the specs, the determinism modes, the
-GPU/CPU split, the scale envelope, the synthetic test suite, the acceptance-case definitions, the
-GPU phases — in **Appendix B**. An implementer needs this document, the three `SPEC_*.md` freezes
-and `AGENTS.md`'s meshgen lessons, plus the applicable incremental execution plan linked below.
+**Status: paused by the owner on 2026-11-08, mid-M-5. Consolidated 2026-11-16 (rev 3.5).**
+The mesher is **not finished**: HEAD `7a3b29d` on branch `meshgen` produces a conforming, exported,
+FEM-loadable mesh on all 26 acceptance cases, but P3 (`[V13]`) and P4 (`[V4]`) are not met on most
+of them. **Part 0 is the current state; read it first.** §2 is the 2026-09-01 audit and is history.
 
-**Incremental execution plan, 2026-11-03 (owner request):**
-[`PLAN_mesh_generation_low_samr.md`](PLAN_mesh_generation_low_samr.md) specifies the low-SAMR
-feature-preserving approximate-geometry algorithm, FEniCS research and measured performance work
-for M-4.5/M-4.5b, M-4.6, M-5 and M-6.5/M-6.8. It supplements this master plan; existing completed
-subtasks stay completed. LS-0 is in progress (first round 2026-11-05, recorded there); LS-1..LS-8 are not implemented. Start with its current-state
-audit rather than treating the historical September §2 below as the latest implementation state.
-The frozen specs remain normative until the supplement's explicit contract revisions land.
+**Committed once, on the owner's instruction of 2026-09-24, and to be destroyed when every subtask
+in §11 is done** (M-8.3): the specs, `AGENTS.md` and the docs are the durable record; this file is not.
 
-**Branch, 2026-10-16.** At the owner's request mesh generation left `main` and continues on the
-`meshgen` branch, in the worktree `~/workspace/src/RustMSPT-meshgen`; `AGENTS.md` (§1) has the
-merge rules. Experiment outputs (`data/output/`, every `acceptance_*`, `bin_*` and
-`data/output/patches/`) moved with it, so relative paths in this plan resolve from the worktree root.
-Nothing in the mesher changed in the move (a2/a4 byte-identical apart from `ConfigHash`); the next
-step is still M-2.6.
+**What lives where.**
 
-Written after a review of the record, the three specification freezes, the shipped code at
-`0a8eb1c`, and a fresh measurement of all nine acceptance cases and the reference dataset on both
-S8 paths (§2). The review's findings are §6; the work is §7.
+| document | holds | language |
+|---|---|---|
+| this file | the goal (§1), requirements (§3–§4), phases and subtasks (§7), the rollup (§11), owner decisions (§12), the 2026-11-16 review (§14), the record's findings (Appendix A), designs carried from the record (Appendix B), scripts (C, D), the rollup's dated log (Appendix E) | English; §14 Chinese |
+| [`PLAN_mesh_generation_low_samr.md`](PLAN_mesh_generation_low_samr.md) | the incremental plan of 2026-11-03 (LS-0..LS-8: low refinement levels, feature-preserving approximate geometry, performance) and the **M-5 handover**; its logs are its appendices | Chinese |
+| `SPEC_meshgen_geometry.md`, `SPEC_meshgen_numerics.md`, `SPEC_meshgen_contracts.md` | the normative freezes; each opens with a revision table and an as-built status | English |
+| `AGENTS.md` | the lessons (what was tried, what was refuted, and why) | English |
+| `docs/{en-us,zh-cn}/algorithms/meshgen-cut.md`, `reference/meshgen.md`, `reference/mesh-verify.md` | how the shipped code works | both |
+| `data/fixtures/meshgen/acceptance/` | the runners (`run_acceptance.py`, `check_determinism.py`, `perf_envelope.py`, `bad_tet_census.py`, …) and the Atlas (`atlas/ATLAS_SPEC.md`) | — |
 
-**Revision 3.1, 2026-09-23 — the 2026-09-11 review is merged here.** `PLAN_MESH_GEN_REVIEW.md`
-(fourteen findings MG-01..MG-14, four errata, an implementation order and a reproduction script,
-written against `891badc`) is absorbed into this document and retired: its findings are §6.5 and
-the subtasks they own (M-1.0, M-1.5, M-1.6, M-2.0, M-4.0, M-4.8, the rewritten M-5.3, M-6.1,
-M-6.2, M-6.6 and M-7), its errata are applied in place, its verification record is Appendix A
-(`§R`), and its script is Appendix C. The three specification freezes were audited clause by
-clause against the code at `891badc` on the same day and revised — geometry rev 1.6, numerics rev
-1.3, contracts rev 1.3 — which discharges the *text* half of M-0.1; the code half (the verifier
-changes those revisions describe as normative-but-not-built) is M-1.0. `src/meshgen/` is
-byte-identical between `0a8eb1c` and `891badc` (`git diff --stat 0a8eb1c..891badc -- src/meshgen`
-is empty), so every measurement in §2 stands at both commits. Two owner decisions are open
-(§12, D-6, D-7); D-8 was directed on 2026-09-24 toward a cohesive layer (§12.1, M-6.7) and keeps
-three sub-decisions open; nothing else in this revision waits on the owner. **Rev 3.2
-(2026-09-24)** adds §12.1, M-6.7 and S-52 only.
+**Reading order for whoever resumes:** Part 0 → §14 → the supplement's "M-5 交接" → §11 → §12 →
+the three specs → `docs/en-us/algorithms/meshgen-cut.md`. Open a subtask's dated history in
+Appendix E only when its one-line state in §11 is not enough.
 
-**Revision 3.3, 2026-09-25 — the owner's requirements of that day**, now **R-E4**, **R-E5**,
-**R-E6** and **R-B3** in §4. (1) Resolution is stated as a **background lattice** and a **maximum
-refinement level** below it (the reference tool's `*NUM_ELEMENT` and SAMR level), and either may be
-given or derived from the geometry: both given, one given and the other derived, or both derived.
-(2) The background's hexahedron-to-tetrahedron split shows the **X pattern** — on every axis plane
-the diagonals of each 2×2 block of faces meet at its centre — instead of one diagonal direction
-everywhere. (3) The two policies derived resolution needs and the geometry cannot supply — how a
-thin region is handled, material and gap separately, and whether the far field is capped — are
-**user options**, the recommended answers their defaults, every option implemented and tested.
-(4) Thin regions are tested **tilted** to the lattice, **irregular** (curved, with an irregular
-outline) and **non-uniform** in thickness, for material and for gaps: every thin fixture today is
-an axis-aligned box of uniform thickness. They become **M-1.8** (the ladder, given), **M-4.6**
-(rewritten: the ladder derived, with the options), **M-1.7** (the X-pattern lattice) and **M-4.9**
-(the thin family, fixtures A-17..A-20), and owner decisions **D-9** and **D-10** (§12) were taken
-the same day — the reference tool's own 5-tet parity checkerboard, and user options. Checking
-the first requirement against the reference dataset found that §2.3's "matched resolution" was not
-matched (§2.3's correction note, §6.2 item 18): `run_reference.py` reads the reference log's face
-diagonal as its cell edge and the first of several per-section levels, and this mesher's
-power-of-two ladder moves the result again — the third case ran at 1.41× the reference's
-background and one refinement level where the reference used two. S-53 and S-54 record the two
-spec gaps the requirements expose. **Appendix D** holds the two scripts behind every new number.
-
-**Revision 3.4, 2026-09-26 — implementation starts, and it is looked at.** The owner's instruction
-on starting M-1: every change is checked **visually as well as by the verifier**, with the
-analysis concentrated where the geometry is hard — **intersection curves, sharp edges and
-corners**, thin regions and lattice transitions. That is **R9** (§3) and its tool **M-1.9**, a
-focus-region render harness that finds those places from the *input* and renders each one
-zoomed and in cross-section, before and after, on a fixed camera. M-1.9 lands with M-1.1, before
-the first subtask that changes a mesh (M-1.8), so every later change has a "before" to be set
-against.
+**Revisions.** 3.0, 2026-09-01: written after the review of the record (§6), replacing the deleted
+10,490-line plan. 3.1, 09-23: the 2026-09-11 review (MG-01..MG-14) merged; specs audited to
+geometry 1.6 / numerics 1.3 / contracts 1.3. 3.2, 09-24: §12.1, M-6.7, S-52. 3.3, 09-25: R-E4,
+R-E5, R-E6, R-B3 (resolution as background × level, the X-pattern lattice, thin-policy options,
+the tilted/irregular thin family). 3.4, 09-26: R9 and M-1.9 (every mesh change is looked at).
+2026-10-16: the work moved to branch `meshgen`. 2026-11-03: the supplement. **3.5, 2026-11-16:
+consolidation only** — this header, Part 0, §11 rewritten as one line per subtask with its dated
+narrative moved verbatim to Appendix E, §12 brought up to date, §6.4 extended with the routes
+refuted since October, and §14 added. No subtask changed state and no mesh was re-run; Part 0's
+tables are computed from the pause baselines by the script §13 names. The verbatim revision notes
+3.1–3.4 are Appendix E.0.
 
 **Rules of this document.**
 
 - **R-N1** applies to every line: the external reference project is cited by role only.
 - **Every measured number names the script that reproduces it** (§13). A measured row with no
-  runnable source is a claim, not a record — three frozen tables and one plan row have been wrong
-  that way (record §2.0, SPEC geometry §15 D-13/D-14).
-- **Phase and subtask ids are `M-n.m`**, so nothing collides with the record's `G*`/`P-*` ids. When
-  this document cites a record entry it uses the record's own id (e.g. record §6.49), and that id is
-  an entry in Appendix A.
-- **Owner decisions taken 2026-09-01** (§12): D-1 yes, D-2 no, D-3 yes, D-4 a user config option, D-5 yes.
-  None remain open.
-- **The standing rule, restated by the owner on 2026-09-01 and binding on every phase (R7):** no hanging
-  node, no non-manifold edge, and — unless the user has asked for a crack (D-4) — the whole mesh is
-  one continuous conforming complex filling the domain box, whose only feature edges are the box's.
-- **The original design goals are re-verified in §2.7** against the shipped code and today's
-  measurements; every gap found there has a subtask.
-- **MG-nn ids** are the 2026-09-11 review's keys, kept so a citation like *MG-06* resolves to §6.5
-  and to the subtask that owns it; **MG errata** (the review's §4) are applied in place and noted
-  where they land.
-- **Owner decisions D-6 and D-7 are open** (§12); they gate the *definition* of P3/P4, not any
-  subtask's start. **D-8 is directed** (2026-09-24): a sub-`t_sheet` gap is delivered as a
-  cohesive layer on both walls (§12.1, M-6.7), with D-8a..D-8c open inside it.
-- **Owner decisions D-9 and D-10 were taken on 2026-09-25** (§12): D-9 the 5-tet parity
-  checkerboard (M-1.7); D-10 user options for both of derived resolution's policies, the
-  recommended answers as defaults, every option built and tested (M-4.6).
+  runnable source is a claim, not a record.
+- **Ids.** `M-n.m` subtasks of this plan; `LS-n` phases of the supplement; `D-n` owner decisions
+  (§12); `MG-nn` the 2026-09-11 review's findings (§6.5); `X-n` measured-and-closed routes (§6.4);
+  `S-nn` spec gaps (§6.3); *record §N* an entry of Appendix A.
+- **The standing rule (R7), binding on every phase:** no hanging node, no non-manifold edge, and —
+  unless the user has asked for a crack (D-4) — the whole mesh is one continuous conforming complex
+  filling the domain box, whose only feature edges are the box's.
+- **Landing rule (owner):** a change lands when it is not worse on any check status and strictly
+  better on what it targets, on the full matrix in both profiles; conformity (`[V1]`/`[V3]`) is
+  never traded; R-P2 (byte-identical output at any thread count) is re-checked; a named small cost
+  is recorded with its numbers (D-11, D-13).
+- **One state per subtask.** A subtask's state is written in §11 and nowhere else; dated narrative
+  goes to Appendix E (this file) or the supplement's appendices, newest last.
+
+---
+
+# PART 0 — where things stand (2026-11-08 pause, consolidated 2026-11-16)
+
+## 0.1 In one paragraph
+
+The pipeline S0–S11 is built and runs end to end with one S8 path: `mesh` writes a tets-only VTU, a
+contract VTU and an Abaqus INP, and exits 0. On the 26-case matrix every mesh is one conforming
+complex (`[V1]`, `[V3]`, `[V10]` PASS everywhere; 29 of 29 exported INPs passed the FEM smoke test
+on 2026-10-19). What is not met is **the surface on hard geometry** (P3: exact `[V13]` passes 8
+cases, fails 9), **element quality** (P4: the owner's gate — Abaqus AR ≤ 10 and min dihedral ≥ 10° —
+holds on 2 cases exact and 4 approximate), and three label/junction failures (`[V6]` on a9 and a12,
+`[V9]` on p1). Work stopped inside M-5.4 (S9). 201 commits on `meshgen` are local only (last push
+`4b783e8`, 2026-10-19).
+
+## 0.2 The goal properties
+
+| property | gate (§1.2) | state at the pause | where the residue is |
+|---|---|---|---|
+| **R7** one conforming complex | `[V1]`, `[V3]` PASS; delivered file tets-only, free faces on the box | **met on 26 of 26**, both profiles | — |
+| **P1** any input | a mesh for every input class; `fail = 0` | 26 of 26 meshed (a13 refuses under `conservative` by design, a13p passes). `[V6]` FAIL a9, a12; `[V9]` FAIL p1 | junction cells with two bodies (a9, a12); a 7° knife fin below element size (p1) |
+| **P3** exact surfaces | `[V13]` containment 100.000 / cover 100.000 | exact: PASS 8, WARN 8 (deviation within `CoincidenceEps`), **FAIL 9** (a8, a8_r, a6a_r, a6b_r, a3r, a9, a12, p1, a15); a11 n.a. (sheet only) | cover: self-intersecting lattices and rotated contacts (a8_r 98.2 %, a6a_r 99.0 %); whole-cell fans (a9 25, p1 14 at the last count); a15's opening |
+| **P4** no bad elements | owner gate 2026-10-18: Abaqus AR ≤ 10 **and** min dihedral ≥ 10° on every tet | exact: AR ≤ 10 on 6 cases, dihedral ≥ 10° on **2**; AR > 10 total 36,532, < 10° total 35,645. approximate: AR ≤ 10 on **16**, dihedral ≥ 10° on **4**; AR > 10 total 1,035, < 10° total 2,338 | flat tets beside sharp edges and intersection curves (a9 443 + p1 432 = 85 % of the approximate AR residue); the dihedral half was not tracked per step |
+| **P2** minimum elements | not worse than the equal-fidelity baseline (M-1.4) | no baseline since the gap-refinement removal (2026-11-05) halved the large cases; matrix total 10.1 M tets | M-1.4's table is stale |
+| **R-P2** determinism | byte-identical at 1 and 8 threads, twice | checked on 3–7 cases at each landed step; the last full-matrix run predates M-5 | a full `check_determinism.py` run is owed |
+| time / memory | M-6.5's budgets; B.4's ~300 B/tet | matrix wall 1,064 s exact, 1,471 s approximate (a9: 174 s / 609 s, S9); peak RSS 0.9–1.1 kB/tet on the cases above 0.5 M tets | S8's per-cell kernel; S9 in the approximate profile; memory 3–4× the envelope |
+| R3 no behaviour knobs | only print/dump variables | met: 26 `RUSTMSPT_*` variables in the mesher and verifier, all diagnostic | — |
+
+## 0.3 Per-case state
+
+Computed from the two baselines kept at the pause (reports and logs only, no meshes) by
+`state_table.py` (§13). AR is the owner's Abaqus measure (longest edge over shortest altitude).
+In the approximate profile `cont`/`cover` are still read against the reference input's facets, so
+they fall wherever nodes left the file's own facets within δ; the verdict there is the
+two-sided δ certificate (`V13.within_tolerance` is the WARN).
+
+Cases: a1 sphere; a2 cube; a3 sphere ∩ cube (a3r ranked); a4 cube in sphere (a4b ranked); a5 sphere in cube; a6a/a6b limb on a cube, contact; a7a/a7b two plates with a thin gap; a8 strut lattice, self-intersecting; a9 lattice ∩ body; `_r` the same case rotated 23°; p1 a metal body with ten gas cavities (real data); a11 open sheet through the box; a12 bodies crossing a non-cubic box; a13 defective input under `conservative` (refused by design), a13p under `permissive`; a14a two cubes in one file; a14b cube + open quad in one file; a15 borrowed closure; a16 two identical cubes.
+
+**exact profile** (`data/output/m5_ex40`)
+
+| case | tets | `[V13]` | cont % | cover % | on % | AR > 10 | worst AR | < 10° | min dihedral | other FAIL | wall s |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| a1 | 33,731 | PASS | 100.000 | 100.000 | 100.000 | 130 | 59.2 | 87 | 1.10° | — | 8 |
+| a2 | 29,682 | PASS | 100.000 | 100.000 | 100.000 | 0 | 8.81 | 0 | 10.36° | — | 3 |
+| a3 | 125,505 | WARN | 99.985 | 99.979 | 99.991 | 1,634 | 1.39e+03 | 1,545 | 0.09° | — | 27 |
+| a4 | 1,471,117 | WARN | 99.978 | 99.990 | 100.000 | 1,567 | 388 | 1,580 | 0.21° | — | 66 |
+| a6a | 187,616 | WARN | 99.999 | 99.576 | 100.000 | 10 | 22.8 | 81 | 2.99° | — | 22 |
+| a6b | 225,042 | WARN | 99.999 | 99.767 | 100.000 | 13 | 49.2 | 19 | 1.11° | — | 25 |
+| a7a | 84,623 | PASS | 100.000 | 100.000 | 100.000 | 36 | 62.8 | 212 | 1.45° | — | 9 |
+| a7b | 63,560 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.83 | 29 | 7.29° | — | 6 |
+| a8 | 612,583 | FAIL | 99.942 | 99.660 | 100.000 | 266 | 130 | 323 | 0.48° | — | 49 |
+| a6a_r | 406,385 | FAIL | 99.979 | 99.017 | 99.993 | 195 | 220 | 266 | 0.31° | — | 33 |
+| a6b_r | 268,308 | FAIL | 99.988 | 99.600 | 99.997 | 106 | 220 | 146 | 0.31° | — | 20 |
+| a7a_r | 160,008 | WARN | 99.998 | 100.000 | 100.000 | 42 | 28.7 | 161 | 1.87° | — | 12 |
+| a7b_r | 162,057 | WARN | 100.000 | 100.000 | 100.000 | 62 | 82.8 | 79 | 0.79° | — | 11 |
+| a8_r | 1,017,146 | FAIL | 99.830 | 98.176 | 99.973 | 969 | 281 | 1,095 | 0.17° | — | 92 |
+| p1 | 1,509,441 | FAIL | 99.842 | 99.900 | 99.987 | 20,791 | 2.31e+04 | 19,346 | 0.00° | `[V9]` | 282 |
+| a3r | 116,391 | FAIL | 99.993 | 99.963 | 99.995 | 1,098 | 1.39e+03 | 1,002 | 0.09° | — | 26 |
+| a4b | 1,471,117 | WARN | 99.978 | 99.990 | 100.000 | 1,567 | 388 | 1,580 | 0.21° | — | 119 |
+| a5 | 37,261 | WARN | 100.000 | 100.000 | 100.000 | 1,000 | 580 | 756 | 0.16° | — | 23 |
+| a9 | 1,795,889 | FAIL | 99.859 | 99.333 | 99.945 | 5,804 | 477 | 6,238 | 0.16° | `[V6]` | 174 |
+| a11 | 26,431 | SKIPPED | — | — | — | 43 | 1.51e+07 | 55 | 0.00° | — | 2 |
+| a12 | 74,169 | FAIL | 99.950 | 99.944 | 99.955 | 1,069 | 4.11e+03 | 943 | 0.03° | `[V6]` | 24 |
+| a13 | — | refused | | | | | | | | | |
+| a13p | 33,731 | PASS | 100.000 | 100.000 | 100.000 | 130 | 59.2 | 87 | 1.10° | — | 18 |
+| a14a | 96,611 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.91 | 7 | 8.16° | — | 7 |
+| a14b | 58,661 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.95 | 4 | 8.53° | — | 3 |
+| a15 | 30,047 | FAIL | 100.000 | 100.000 | 83.353 | 0 | 9.97 | 0 | 10.01° | — | 1 |
+| a16 | 28,210 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.73 | 4 | 8.51° | — | 1 |
+
+26 meshed; 10,125,322 tets; wall 1064 s; `[V13]` PASS 8 / WARN 8 / FAIL 9 / skipped 1; AR > 10: 36,532 tets, 6 cases at 0; below 10°: 35,645 tets, 2 cases at 0; both at 0: 2 cases.
+
+**approximate profile (δ 2.5e-3 of the diagonal)** (`data/output/m5_ap40`)
+
+| case | tets | `[V13]` | cont % | cover % | on % | AR > 10 | worst AR | < 10° | min dihedral | other FAIL | wall s |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| a1 | 32,929 | WARN | 34.962 | 54.966 | 100.000 | 0 | 9.98 | 3 | 7.54° | — | 4 |
+| a2 | 29,677 | PASS | 100.000 | 100.000 | 100.000 | 0 | 8.17 | 0 | 10.43° | — | 2 |
+| a3 | 125,571 | WARN | 71.023 | 77.638 | 99.990 | 18 | 34.4 | 76 | 3.01° | — | 18 |
+| a4 | 1,466,944 | WARN | 81.590 | 82.287 | 100.000 | 0 | 10 | 4 | 8.49° | — | 42 |
+| a6a | 187,498 | WARN | 99.999 | 99.579 | 100.000 | 0 | 9.99 | 59 | 6.85° | — | 23 |
+| a6b | 224,845 | WARN | 99.997 | 99.510 | 100.000 | 0 | 9.99 | 4 | 7.96° | — | 26 |
+| a7a | 84,584 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.96 | 143 | 5.19° | — | 8 |
+| a7b | 63,700 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.97 | 22 | 7.85° | — | 6 |
+| a8 | 612,792 | FAIL | 99.914 | 99.286 | 99.991 | 13 | 19.8 | 52 | 2.96° | — | 79 |
+| a6a_r | 406,591 | WARN | 99.984 | 99.374 | 99.993 | 1 | 10.9 | 11 | 7.41° | — | 31 |
+| a6b_r | 268,454 | WARN | 99.987 | 99.883 | 99.996 | 2 | 11.9 | 11 | 5.30° | — | 19 |
+| a7a_r | 160,103 | WARN | 99.995 | 100.000 | 100.000 | 4 | 10.7 | 84 | 5.50° | — | 14 |
+| a7b_r | 162,048 | WARN | 100.000 | 100.000 | 100.000 | 0 | 9.97 | 6 | 8.33° | — | 10 |
+| a8_r | 1,017,793 | FAIL | 99.796 | 98.111 | 99.962 | 40 | 50 | 90 | 0.99° | — | 145 |
+| p1 | 1,475,645 | FAIL | 95.524 | 97.778 | 99.969 | 432 | 2.07e+03 | 616 | 0.03° | `[V9]` | 194 |
+| a3r | 116,019 | FAIL | 73.562 | 79.786 | 99.996 | 18 | 14.1 | 69 | 5.11° | — | 26 |
+| a4b | 1,466,944 | WARN | 81.590 | 82.287 | 100.000 | 0 | 10 | 4 | 8.49° | — | 116 |
+| a5 | 35,831 | WARN | 81.860 | 85.800 | 100.000 | 0 | 9.98 | 0 | 10.09° | — | 13 |
+| a9 | 1,792,571 | FAIL | 94.215 | 91.354 | 99.953 | 443 | 32.7 | 989 | 2.29° | `[V6]` | 609 |
+| a11 | 26,169 | SKIPPED | — | — | — | 0 | 9.99 | 1 | 8.56° | — | 3 |
+| a12 | 74,131 | FAIL | 71.170 | 76.722 | 99.927 | 64 | 114 | 84 | 0.57° | `[V6]` | 36 |
+| a13 | — | refused | | | | | | | | | |
+| a13p | 32,929 | WARN | 34.962 | 54.967 | 100.000 | 0 | 9.98 | 3 | 7.54° | — | 16 |
+| a14a | 96,708 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.92 | 5 | 9.03° | — | 23 |
+| a14b | 58,662 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.95 | 0 | 10.03° | — | 7 |
+| a15 | 30,031 | FAIL | 100.000 | 100.000 | 83.353 | 0 | 9.97 | 0 | 10.01° | — | 2 |
+| a16 | 28,209 | PASS | 100.000 | 100.000 | 100.000 | 0 | 9.73 | 2 | 8.31° | — | 2 |
+
+26 meshed; 10,077,378 tets; wall 1471 s; `[V13]` PASS 6 / WARN 12 / FAIL 7 / skipped 1; AR > 10: 1,035 tets, 16 cases at 0; below 10°: 2,338 tets, 4 cases at 0; both at 0: 4 cases.
+
+
+Three readings that the per-step notes did not state:
+
+1. **The dihedral half of the P4 gate is much further away than the AR half.** Every M-5 step was
+   steered and reported by "AR > 10"; in the approximate profile 16 cases are at AR ≤ 10 but only
+   4 have no tet below 10°. A case counts as meeting M-5 only when both columns read 0.
+2. **`[V13]` WARN is not PASS.** Eight exact cases pass only through the `CoincidenceEps`
+   exemption (provisional, owner 2026-11-07); the gate in §1.2 is written against 100.000.
+3. **a12's `[V5]` volume error is 22 % and 20 %** on its two bodies while `[V3]` reports the box
+   filled to 7e-14. The bodies cross the domain box in this case, so the likeliest cause is that
+   `volume_expected` is not clipped to the box — a verifier defect, not lost material — but this
+   has not been checked (§14 item B-4).
+
+## 0.4 Phases
+
+| phase | state | what is open |
+|---|---|---|
+| M-0 spec revisions | ◐ | recorded as built through geometry 1.7.4, numerics 1.3.3, contracts 1.5.1; the post-M-2/M-5 revision (M-0.2) is owed |
+| M-1 measure and hold | ● except M-1.6, M-1.9 | M-1.6 move/merge report; M-1.9 thin-region and transition views |
+| M-2 kernel completeness | ◐ | M-2.3: whole-cell fans remain on a9, p1, a8_r, a12 (and singles); M-2.4 blocked; M-2.5 visual half; M-2.6 p1 `[V9]` |
+| M-3 one path | ● (M-3.3 refactor partly) | `cut.rs` 8.3 k and `cdt.rs` 10.2 k lines |
+| M-4 conditioning, thin, P1 | ◐ | M-4.4 a9/a12 `[V6]`, real datasets; M-4.6 option set; M-4.7 (A-10) and M-4.9 (A-17..A-20) not started; M-4.5/M-4.5b continue as LS-2/LS-3 |
+| M-5 quality | ◐ **paused here** | M-5.2 gate unmeasured; M-5.3 not started; M-5.4 residue (§0.3) |
+| M-6 deliverable | ◐ | M-6.4 GT-1..3/6; M-6.5 memory; M-6.6 fixtures and a solver run; M-6.7 not started |
+| M-7 GPU | ◐ | GK-1 (S6 parity) built and slower than the CPU on this host; GK-2 deferred; GG-1 needs a discrete GPU |
+| M-8 docs | ◐ | AGENTS.md meshgen section rewrite; M-8.3 |
+| LS-0 measurement | ● | — |
+| LS-1 contract | ◐ | verifier negative fixtures (missing feature, wrong patch, UNKNOWN) |
+| LS-2 effective surface | ◐ experimental | production use waits on LS-3 |
+| LS-3 certification | ◐ | negative suite; `δ_move` not enabled |
+| LS-4 coarse-lattice features | ◐ | a6a bg12 L1 cell 6788; a3 bg8 L0 cover 0.003 % |
+| LS-5 bounded sizing | ◐ | local retry by cause |
+| LS-6 quality and delivery | ◐ | = M-5 |
+| LS-7 performance | ◐ | the per-cell Delaunay / `improve_dihedral` in S8; S9 in the approximate profile |
+| LS-8 integration and docs | ◐ | optional DOLFINx read / PDE experiment |
+
+## 0.5 Decisions waiting on the owner
+
+Listed in §12 with both consequences; summarised here. None blocks resuming M-5.
+
+- **D-6** (which surface P3 holds against) is still formally open; the code already implements the
+  recommended answer (the frozen effective surface, with the original-to-effective displacement
+  certified and reported). Confirming it closes LS-3's contract.
+- **D-7, D-14, D-15** were taken provisionally on 2026-11-06 ("follow the recommendation, revisit if
+  problems show"). No problem has shown; they can be made final.
+- **D-16** (new, §12): is `[V13]` WARN within `CoincidenceEps` a pass of P3, or a named exception
+  like D-7's? Eight exact cases depend on it.
+- **D-17** (new, §12): which profile is the acceptance profile for M-5 — approximate only (the
+  owner chose it as "the main quality path" on 2026-11-07) or both?
+- **D-8a..D-8c** stay open inside M-6.7, which has not started.
+
+## 0.6 To resume
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+CARGO_TARGET_DIR=target/dev cargo build --release && cp target/dev/release/rustmspt data/output/bin/rustmspt
+python3 data/fixtures/meshgen/acceptance/run_acceptance.py OUT --json                  # exact
+python3 data/fixtures/meshgen/acceptance/run_acceptance.py OUT --approx 0.0025 --json  # approximate
+python3 data/fixtures/meshgen/acceptance/check_determinism.py                          # R-P2
+```
+
+Compare against `data/output/m5_ex40` and `data/output/m5_ap40`. The first work item and its order
+are §14 section C; the M-5 step-by-step order is the supplement's "接手顺序".
 
 ---
 
@@ -208,7 +328,7 @@ conditions for a *delivered* mesh — and P1 is restated to keep them apart: **n
 refused by design; a specific input may still be refused, and every refusal is a named, reported
 condition (a repair rule, an unmeshable cell, a contract violation), never a silent degradation.**
 
-## 2. Current state, audited 2026-09-01
+## 2. Current state, audited 2026-09-01 — **history; the current state is Part 0**
 
 ### 2.1 What is implemented
 
@@ -843,6 +963,30 @@ of them must first say what is different now.
 | X-16 | Force a curve-pierced face to escalate | identical `[V6]` at +2 % tets | `AGENTS.md` G6-0 lesson |
 | X-17 | The `meets_inside` gate; `RUSTMSPT_NO_SPOKE_CUT`; `output.split_volume` | each a setting between a correct and an incorrect mesh — deleted, not defaulted | A-§6.2 (P-3.2), A-§9837, A-§10.14 (P-2.1) |
 | X-18 | Relabel the two-component-step tets | every claimed component has the tet's centroid **and** a node inside it; the labels are right and the intermediate region is missing | §6.66 |
+
+**Added at rev 3.5 — routes measured and closed between 2026-10-17 and 2026-11-08.** The numbers
+are in the dated entries named (Appendix E.1 of this file, or the supplement's appendix A "LS
+进度记录" / appendix B "M-5 日志"). X-15 no longer applies as written: the gap field stopped
+refining the mesh on 2026-11-05 (D-10(a) revised), so `gap_cells` no longer selects between meshes.
+
+| # | route | measured, and why it is closed | where |
+|---|---|---|---|
+| X-19 | Narrower barriers for the coplanar merge at intersection curves (edges at a curve node only; junctions within the feature angle of parallel) | the first is identical to the full barrier within 0.002 pt; the second fails reference case 2's `[V9]` — the junction is transversal | E.1 M-5.2 |
+| X-20 | Signed ray count for every self-intersecting solid | a8's box-clipped struts are not geometrically closed: on-surface 0.99999 → 0.235. Kept only where the surface is oriented-closed | E.1 M-6.8; supplement A, LS-7 |
+| X-21 | A hierarchical winding-number tree; an S9 failed-move memory | both output-identical and neither faster: the tree expands almost fully on thin struts (a9 S8 80.9 → 82.3 s); the memory cuts retries by a third and S9 wall by 1 % | supplement A, LS-7 |
+| X-22 | Send every cell a crease of one component runs through to §7.4 | meshes and every metric unchanged on six cases — those cells already reach §7.4 | supplement A, 2026-11-06 |
+| X-23 | Merge coplanar strips inside a cell | a3 bg8 L0's `[V6]` sites unchanged while §7.4 successes fall 319 → 260 (collinear vertices cone zero-area triangles) | supplement A, 2026-11-05 |
+| X-24 | Adopt the nearest existing node within `eps` for a facet vertex on no cell-face plane | a trade at the resolution boundary, not a fix; superseded by the owner's "features below `eps` may be dropped and reported" | supplement A, 2026-11-06 |
+| X-25 | Hand a non-star piece to the Steiner constrained kernel | ~30 calls on a9, all refused: the kernel assumes the frozen boundary is the convex hull | supplement A, 2026-11-06 |
+| X-26 | S9: ignore faces thinner than the tolerance when judging smoothness (globally, or only on single-surface nodes) | a3 bad 596 → 1,050; p1 5,883 → 27,516 | supplement B, 2026-11-07 |
+| X-27 | S9: a collapse may not raise the star's bad count | exact AR > 10 56,091 → 56,181: not strictly better | supplement B, 2026-11-07 |
+| X-28 | S9: pattern search on surface nodes constrained to their planes (exact profile) | a1 324 → 510, twice | supplement B, 2026-11-07 |
+| X-29 | S9: snap a node within `eps` of a crease back onto it; fold a sub-`eps` chamfer into an existing plane | a8 189 → 243 with a new `[V13]` WARN; a7a unchanged | supplement B, 2026-11-07 |
+| X-30 | Count a chamfer path as a curve edge (`curve_mesh_edges` tolerance 1e-6 → `eps`) | a7a 35 → 117, a6a 4 → 66: more pinned nodes | supplement B, 2026-11-07 |
+| X-31 | Approximate merge threshold at δ; curve-gap join on a single body's sharp edge without the deviation guard | on-surface falls to ~95 %; a7b_r gains a misattributed cell | supplement B, 2026-11-08 |
+| X-32 | Merge reach 10 `eps` (5 `eps` landed) | a3 +2, a9 +3: not strictly better | supplement B, 2026-11-08 |
+| X-33 | Midpoint collapse on constrained nodes in the exact profile | 7 cases 6,926 → 6,945 | supplement B, 2026-11-08 |
+| X-34 | More S9 main passes (6 → 10), more final rounds (3 → 8), a third alternation | converged or +4 % for 2× the S9 time on a9 | supplement B, 2026-11-08 |
 
 ### 6.5 The 2026-09-11 review (MG-01..MG-14), merged
 
@@ -2653,6 +2797,11 @@ certificate). Multimodal: no.*
 | numerics rev 1.4 | M-0.2, after M-1.6 and before GK-1 | the identity rule M-1.6 measured (never "quantise to `q`" as v3 wrote it — MG-11); certificate G1 with the conversion term, or the superset-only rule (MG-09) |
 | contracts rev 1.4 | M-0.2 | `[V9]` curve carriage FAIL; `[V10]`/`[V11]` as implemented; the split-export map (M-6.6); the resolution stamp M-1.8 writes as non-contract FieldData until then (given/derived per quantity, `h_bg`, realised counts, `L`, per-input levels) |
 
+**Rev 3.5 note.** The numbers above were planned in September and have been overtaken: the specs
+now stand at geometry 1.7.4, numerics 1.3.3 (with §6.1's G1 repair, the first piece of the planned
+1.4) and contracts 1.5.1, each with a revision table at its head. M-0.2 is still owed and takes the
+next number of each; its scope is §14 B-10.
+
 Every revision: bump the rev line, add the §15 row, add the §14 record with its script, and pin
 the value with a test (R6).
 
@@ -2710,69 +2859,67 @@ without the stated fallback.
 
 ## 11. Subtask rollup
 
-| ID | Subtask | Tier | Assignable models | Multimodal | Status (2026-09-28) |
+One line per subtask, as of the 2026-11-08 pause. ● landed and accepted, ◐ partly landed, ○ not
+started. Tier and model assignment are §5's; **MM** marks a subtask whose acceptance needs visual
+inspection beyond R9's default. Each subtask's dated history — every measurement, refutation and
+commit — is **Appendix E.1**, verbatim from the previous form of this table.
+
+| ID | subtask | tier | MM | state | open |
 |---|---|---|---|---|---|
-| M-0.1 | As-built spec revision (geometry 1.6, numerics 1.3, contracts 1.3) — text half landed 2026-09-23 | T3 / T2 | Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ text half landed 2026-09-23; geometry rev 1.7 (M-1.7) recorded; geometry rev 1.7.2 (2026-11-06) records D-48..D-52 as built |
-| M-0.2 | Post-M-2/M-5 revision (geometry 1.8, numerics 1.4, contracts 1.4) | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ○ waits on M-2/M-5 |
-| M-1.0 | Verifier trust: MG-01 cap, MG-03 domain at stage 11, MG-08 contract validator, `[V13]` FAIL | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● landed 2026-09-26 |
-| M-1.1 | Matrix harness: both paths, logs kept, timing, census extended | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ harness, both paths, logs, timing, `--focus` landed; `mesh-verify` now parallel and byte-identical (reference case 3 939 s -> 69 s, a8 51 s -> 16 s, 2026-09-29), still overlapped with the next case's meshing (`--jobs`); print-only S8 census parallel (a8 S8 166 -> 146 s) |
-| M-1.2 | Byte-identity on the matrix | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ● all twelve cases, both paths, byte-identical at 1 thread vs default: nine via `check_determinism.py` (`determinism_{gated,default}.txt`), three reference cases in `determinism_reference.txt` (`1fa74df`) |
-| M-1.3 | Time budgets | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ● budget line recorded (`b9aefe5`, host stated): gated a3 16.6 s, a4 83.8 s, a8 125.1 s; reference cases pending |
-| M-1.4 | P2 baseline at equal fidelity | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● table + sweep committed: default meets gated fidelity only on a1 (3.8× the tets) and a7a (4.7×); elsewhere never, within the leaf budget / 2 GB |
-| M-1.5 | The P3 criterion: containment in the effective surface's facets (MG-02) | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ● landed 2026-09-26 (`cont%`/`cover%`) |
-| M-1.6 | Conditioning and identity: the one-ULP pairs under MG-11's constraints (was M-4.1) | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ◐ S2 keeps constructed points on their facets (gated a3 98.51 %, a6a −37 % tets); `[V2]` PASS all nine both paths; move/merge report and default-path a3 regression open |
-| M-1.7 | The X-pattern lattice: the 5-tet parity checkerboard, Rule T5, geometry rev 1.7 (R-E5, D-9 decided, S-53) | T2 / T3 | GLM 5.2 Max / GPT 5.6 Sol Medium; Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** — box-face wireframes beside the reference tool's own mesh, transition cutaways | ● landed `17e5a9d`; cost measured 2026-09-27 (gated a1/a3/a8 on-surface fell), a1/a3 repaid by `a718767`; open: a8 −0.69, a7b −0.2, a6b −0.06 pt gated; default-path `[V9]` a3 closed (`pierces_shared_by_an_edge`, `[V2]` 17 → 0), a6a/a6b open (whole-cell fan apex on the limb edge; M-2.3) |
-| M-1.8 | Resolution as background × maximum level, given; per-input levels; the reference cases at their own resolution (R-E4, S-54, §6.2 item 18) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** (R9) — M-1.9's set, nine cases unchanged; reference-case contacts before/after | ● ladder, per-input levels and the reference cases on both paths at their own resolution (gated 0.96× / 0.74× / 1.34× the reference's tets) |
-| M-1.9 | Focus-region render harness: intersection curves, sharp edges/corners, thin regions, transitions, from the input; before/after diffs (R9) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — the contact sheets, and the two known defects they must show | ◐ input-vs-output comparison harness landed (R9); thin-region and transition views, runner call open |
-| M-2.0 | J1 fingerprint mismatch is a hard error; fingerprint = constraint entity ids (MG-06) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● landed `9b9c1a2` |
-| M-2.1 | Facet recovery by Steiner points on the constraint — gate | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** — cutaway renders at a3's cube edges and an a8 strut junction, before/after | ◐ 2026-09-29: the facet-split fan's non-star refusal answered by a kernel apex - gated a1 **100.000** and a7b **100.000** (`[V13]` PASS), a8 99.942, a4 99.971, a3 99.716, reference cases 99.597 / 99.789 / 99.939 %; whole-cell fans 0 on a1/a2/a7a/a7b, and after D-12 (one piece where no cap is left) a3 23, a4 11, a6a 4, a6b 1, a8 96 (earlier: move (d) on D-11 (a), +1–8 % tets, slivers for M-5) |
-| M-2.2 | Boundary consistency: facet vertices on the cell boundary are trace points | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ● landed 2026-09-29: a rim vertex on a cell edge adopts the edge's K2 representative; hull classes 0 on a3/a4/a8; a4 99.911, a8 99.833, ref 3 99.854 |
-| M-2.6 | Inclined geometry: the rotated cases and p1 pass `[V1]`/`[V2]`/`[V3]` **2026-10-19, p1 `[V9]` located:** its 7 `curve_node_id` nodes lie on a gas cavity's sharp edge (e.g. node 547452 on cavity 5's curve 333) inside cells §7.4 MESHED (path 1) - and every tet around them carries metal. Cell 741532's dump: the cavity's tip enters the cell as five facets, two of them the same node set (`[8,6,4,5]` / `[8,5,4,6]`, two input facets the rim matching folded onto one), enclosing a sliver-thin cavity sub-region whose §7.5 sample (its largest tet's centroid) reads metal. **Corrected the same day, by measurement:** the labels are RIGHT - every tet of cells 741532/741535 carries exactly the region its centroid's winding number against `pore_0004.stl` gives (one pore tet, 8.4e-14, the rest metal). The node is 7.0e-10 from the pore's surface on the edge between input triangles 88 and 89, whose normals differ by **173.2 deg**: the pore has a knife fin with a ~7 deg interior wedge, and at element scale (h ~ 6e-4) the wedge is a sliver no tet centroid around the node falls in. So it is a sub-element thin feature on the INPUT (M-4.3's territory, a fin rather than a gap), not a labelling defect; the facet-orientation relabelling would have been wrong. Next for it: the sizing field reads bending, and 173 deg of bending should already put h at h_min there - checked: the two cells span 4.7-6.2e-4, i.e. the finest lattice level under `h_min` = 8.3e-4 - the field is already at its floor there, so the fin is bound by `h_min_frac`, exactly the A-8 pocket situation. Not a defect to fix in S8; it is the case for the D-7/approximate-geometry decision (a fin sharper than the floor can resolve). | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** | ◐ 2026-10-17 (`b7d8c5a`): `[V1]`/`[V2]`/`[V3]` PASS on all fifteen (near-coplanar overlay in S2, M1); whole-cell fans a6a_r 1, a6b_r 1, a8_r 7, p1 29 and p1 `[V9]` 20 open |
-| M-2.3 | Delete the whole-cell fan **2026-10-18:** a3r's 74 whole-cell fans were ONE cause - the facet-split fan's side oracle asked the full sphere about nodes inside the higher-precedence cube, where S6 deactivated the sphere, and found triangles "straddling the surface with no node on it"; `PointClassifier::hidden_by_precedence` makes them sideless: a3r fans 74 -> 0, on-surface 99.310 -> 99.995 %, misattr 4 -> 0, `[V5]` WARN -> PASS, every other case byte-identical (zs6). a12's two hanging nodes (M-4.2) were an Anglada flip laying flat triangles on a rim carrying 40 collinear trace points (a lattice edge in the cube's top plane); `flip_edge` refuses rim-flat flips (unit test from the dumped face). `[V13]` coverage clips straddling facets at the domain box per sample too: a12 covered 0.8696 -> 0.9990 (zs7). Whole-cell fans now: a9 31, p1 29 (10 straddles from a node 1e-6 off an inclined plane; **refuted (zs8):** making any node within `weld` of the component's surface sideless clears them, p1 29 -> 19, but costs a3r 99.995 -> 99.878 % on-surface with `[V5]` PASS -> WARN, a6a `[V5]` PASS -> WARN, and a9/p1 3e-5/3e-6 - a node near the surface is not on it, and the side it is on decides which piece gets the triangles), a12 7, a8_r 4, a6a_r/a6b_r/a8/a11 1. **Held (zs9, 2026-10-19):** dropping a §7.4 facet that lies in one of the cell's own faces (a12's cube clipped by the box at z = 0.6 hands 13-/18-gon facets lying in the cells' top face to §7.4, which cannot then recover the hull) takes a12's meshed cells 12,847 -> 13,343, facet-split fans 656 -> 161, on-surface 0.99905 -> 0.99924, but costs a3 covered -1.1e-5 and a3r -1.3e-5 (one sphere facet loses a sample), also when restricted to facets whose vertices are all boundary nodes - so the facet's caps carry something the face triangulation does not. **Landed scoped to the domain box (zs10):** `plc_attempt` takes the lattice hull and drops a facet lying on a box plane only - a12 on-surface 0.99905 -> 0.99924, contained 0.99895 -> 0.99914, covered 0.99904 -> 0.99913, every other case byte-identical. a12's two `[V6]` violations are inside its remaining whole-cell fans (cells 63634, 78675: "a facet edge is not an edge of the tetrahedralisation" on the y = const facets). **2026-10-19, a9's 31 whole-cell fans (61.7 % of its off-surface area, a9 on% 99.926):** by the facet-split fan's own refusal (`RUSTMSPT_SPLIT_DIAG`): 19 non-star pieces carving could not fill, 6 open-edge classes, 3 edges carried three times, 2 straddles. Of the 28 non-star pieces dumped (`[NONSTAR-PIECE]`, print-only under `RUSTMSPT_PLC_CELL`), **4 are tori** (closed, manifold, Euler characteristic 0: the cell minus a strut through it - no apex and no carving can fill a genus-1 piece; it has to be cut into genus-0 parts) and 24 genus-0. The commonest §7.4 refusal behind them is `covered/want 2.000, flat 0` on a 4-node facet bent by ~6.5e6 `tol`: the slab between its two triangulations is flat at the facet's band, not at `tol`. **Refuted (patch kept, `data/output/patches/m23_band_flat_retry.patch`):** removing such slabs at the facet's band. Everywhere (zs15): a9 31 -> 27 whole-cell fans and P3 up on a9/a6b_r, but a8 cover% 96.625 -> 96.491 and `[V9]` lost on a6a_r/a8_r. Only as a last-resort retry before the whole-cell fan (zs16): P3 up on every case that moved (a9 99.926 -> 99.934, a6b_r disp 0.522 -> 0.475) and `[V9]` lost on a6a_r, a6b_r, a8_r. Why: the slab is ~1 % of an edge thick, not flat, and can be the only tet of its body at a curve node; the kernel cannot see which. A rescue needs a guard that knows the curve nodes (every node on-surface for a component must keep a tet of it), not a thinner band. **Landed with that guard (zs18):** `rescue_keeps_bodies` - recorded on-surface nodes AND every facet vertex must keep a tet of their component, judged at each region's largest-tet centroid. The first version checked only recorded nodes and never rejected (zs17 identical to zs16); a6a_r's failing node was a trace point on a facet. zs18 against zs14: no status change on any case; a9 on% 99.926 -> 99.934, misattributed 48 -> 44, whole-cell fans 31 -> 27; a8_r 99.977 -> 99.979; 759 tests, FEM 29/29, R-P2 holds. Next for M-2.3: the 4 tori (cut into genus-0 parts) and the facet-edge-not-an-edge class. **a12's 6 whole-cell fans (92.4 % of its off-surface area, two clusters 63634-63640 and 78674-78675):** component 1's surface lies IN the cell faces y = 0.209409 / z = 0.390567 (the non-cubic domain puts input planes on lattice planes), so `trace_on_face` sees no crossing there and boundary nodes in the overlap were never `on_patch` - two cells straddled. Marking boundary nodes within 1e-9 edge of a nearby input triangle as on it removes the straddles, but every one of the six then fails `the open edge is one the CELL's triangulation carries`: piece 0 is open along ~66 cell edges on the z = 0.390567 face, where a ~40-point staircase trace of component 1 lies in the face. Measured inert on the matrix (zs19 meshes identical to zs18) and reverted. The open-edge case needs the in-face cap: the part of a cell face a coplanar surface covers belongs to BOTH the boundary and the cap, and the split assigns it to neither. **p1 (2026-10-19):** its 27 whole-cell fans were 10 straddles, 8 edges carried 3+ times, 9 non-star pieces. Every straddle's 'outside' corner sits 1.6e-7 - 2.7e-8 (world) from the body: the trace's crossing on that edge welded onto the node, which was then never recorded on the surface. Recording every node a trace endpoint lands on (new or welded, with its chord's component) in `on_surface`: **p1 27 -> 17 whole-cell fans, on% 99.986 -> 99.989; a9 27 -> 25**; no status change on any case (zs20 vs zs18), 759 tests, FEM 29/29, R-P2 holds. **Then the 'edge carried three times or more' class (p1 8 cells):** dumped (`[BAD-PIECE]`, print-only under `RUSTMSPT_PLC_CELL`), cell 851340's piece is ONE solid that touches itself along edge 9-14 (four triangles on it); joining across twice-used edges leaves it one component, so `manifold_components` cannot split it. `orient_soup_pinched` pairs the four radially and keeps the pairing whose pairs bound solid sectors. zs21 vs zs20: **p1 17 -> 15 whole-cell fans (on% 99.989 -> 99.990), a8_r 3 -> 2**, no status change, 759 tests, FEM 29/29, R-P2 holds. Remaining whole-cell fans: a9 25, p1 15, a12 6, a8_r 2, a6a_r/a6b_r/a8/a11 1 each. The largest class left on p1 and a9 is the non-star piece carving cannot fill (p1 11, a9 ~10 + 4 tori). | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ○ blocked by M-2.1 on the reference cases (2 / 8 / 0 whole-cell fans) and by M-2.6 on the rotated cases (a6a_r 5, a6b_r 6, a8_r 16, p1 30); 0 on all nine acceptance cases since 2026-09-30; the deletion is written and tested (`data/output/patches/m23_delete_whole_cell_fan.patch`, nine cases byte-identical) **2026-11-05:** a12 under a stretched (`auto`) lattice: a face-triangulation flip loop that flipped the edge it had just created straight back (one declined face seeded the exclusion of 5,113 cells) fixed in `constrained_face_triangulation`; and box-clipped bodies' sides on a box plane read just inside the domain (cell 24520, `[V6]`/`[V9]` PASS). Whole-cell fans on the matrix after the LFS removal: a9 25, p1 14, a8_r 3, a12 2, a8/a11/a6a_r/a6b_r 1 - a9's are non-star pieces whose cell-face edges carving cannot recover. |
-| M-2.4 | Retire `contact_chamfered_by` | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ◐ counted (a6a 895, a6b 2,396 gated); blocked: the limb's contact strip is thinner than a lattice face, so the faces it declares are genuine rim chamfer |
-| M-2.5 | P3 residual audit | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — the same cutaways | ◐ 2026-11-05: text half - per-case cont/cover/on and item counts after the LFS removal, read by cause, in `PLAN_mesh_generation_low_samr.md`; input/output sheets for a3 and a8; **corrected 2026-11-06**: `[V9]` had counted duplicate S2 curves as uncarried - with `CurveShadowedBy` a8 carries all 972 curves, so its 97.8 % cover is not the edge chain; truly uncarried: a3 8, a9 28, p1 14, a12 3, a6a 1 |
-| M-3.1 | The control | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● all twelve cases, re-held 2026-09-29 after every M-2 step: gated FAIL sets equal the default's, gated `[V13]` better everywhere (gated a1/a2/a7b 100.000 PASS, a4 100.000, a3 99.927, a8 99.971; reference cases 99.936 / 99.935 / 99.958 % against the default's 95.248 / 96.097 / 96.831 %) |
-| M-3.2 | Delete the five handles | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ● 2026-10-17 (`b7d8c5a`): all five deleted with `subdivide_cell`; matrix byte-identical to the gated column (`acceptance_z12` vs `z13`, 30 files); runners take `--path gated` only |
-| M-3.3 | Refactor `cut_lattice`, tests for the trace and the junction module **2026-10-19, first cut:** the PLC pass, the assembly and the post-assembly checks/repair are stage functions in `src/meshgen/cut/{plc_pass,assembly,plc_checks}.rs` (child modules, so no visibility changes); `cut_lattice` 4,897 -> 1,167 lines; byte-identical on the matrix (zs13) with identical `[PLC]`/`[JCT]`/`[S8]` logs. Tests added: the on-edge rule extracted as `trace_point_on_edge` with two unit tests, and `tests/meshgen_junction_tests.rs` (6 tests). **Second cut (same day):** the stage functions split again - `plc_pass` 491 (+ `scan_faces` 171, `intern_trace_points` 331, `triangulate_faces` 328, `commit_attempts` 355), `assemble` 396 (+ `assemble_escalated` 698), `plc_checks` 160 (+ `census_by_path` 554, `census_bad` 145, `repair_round` 527); byte-identical (zs14). **Third cut:** `cut_lattice` 1,167 -> 887 (its print-only face-trace census is `face_trace_census`, returning `FaceTraceCounts`); byte-identical. Open: `cut_lattice` (887), `assemble_escalated` (698), `census_by_path` (554), `repair_round` (527). | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ |
-| M-4.0a | One X per connected closed component; the source map (MG-04) | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ● 2026-10-17: one X per body - `input_bodies` splits a file into shells and merges shells whose boxes overlap (a lattice, a cavity stay one); mesher and verifier number bodies alike; a14a/a14b pass every check |
-| M-4.0b | Closure per component, no borrowed faces (MG-05) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ 2026-10-17: closure per X over the whole member set (every tag), edges counted over X's own faces - a16 keeps the second cube (`[V9]` PASS, `[V5]` FAIL -> WARN); a15 `[V1]` fixed, its opening still meshed off the lid (`[V13]` 83 %); D-41 items open |
-| M-4.2 | T-junction loop: retire or trace upstream | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ 2026-10-17: counted on the 26-case matrix - fires on a12 (2 nodes), a6a_r (3), a9 (3), nowhere else; stays until those J1 gaps are traced upstream |
-| M-4.3 | ~~Thin fixtures exercise S8b; `[V7]` non-vacuous~~ **Restated by D-15 (2026-11-06):** thin gaps are meshed by §7.4, not S8b's band templates; acceptance is P3 on the thin cases (a6a/a6b/a7a/a7b and rotations) and `[V7]` non-vacuous on **sheets** (a11: 2,999 sheet faces), with `[V7]` reporting `V7.band_retired` instead of a vacuous band PASS | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** — limb and gap cross-sections | ○ |
-| M-4.4 | P1 campaign: A-3-ranked, A-4b, A-5, A-9, A-11 open sheet, A-12 non-cubic domain, A-13 defective input, real datasets, placement sweep **2026-10-18, a3r diagnosed:** (1) `[V13]` coverage decided precedence-hiding at the facet centroid, so sphere facets straddling the higher-precedence cube read 4-50 % `boundary_missing` for the part correctly absent inside the cube - now per sample like burial (unit test `a_facet_straddling_a_higher_precedence_body_is_hidden_only_inside_it`; a3r covered 0.99515 -> 0.99686, a3/a4 unchanged). (2) The real P3 loss (on-surface 0.9931) is 779 faces at x in [0.503, 0.558] where the sphere crosses the cube's faces: junction cells (cube + sphere) that §7.4 declines with "a facet edge is not an edge of the tetrahedralisation" (73.6 % of a3r's stranded area; dump of cell 76077: link polygon has no valid triangulation, Steiner round refused) and §7.6 then splits - M-2.1's open refusal class, concentrated on the ranked case because the sphere's facets inside the cube are inactive and its fragments end on the cube face. | T2 (T1 runs) | GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — one render per new fixture | ◐ 2026-10-17: A-3r, A-4b, A-5, A-9, A-11, A-12, A-13, A-14a/b, A-15, A-16 built (`generate_p1_cases.py`) and in the matrix; all `[V1]`-`[V3]` PASS; A-11 meets its gate (2 partitions, sheet path wired into §7.4); A-13 conservative refuses by design, A-13p (permissive) passes every check with each repair logged; open: a12 `[V6]`, a9 `[V6]`/`[V9]`, a3r P3 99.31 %, real datasets |
-| M-4.5 | Input decimation as S0 conditioning (D-1) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ○ |
-| M-4.5b | **Optional approximate-geometry mode (owner, 2026-10-18).** A faceted input (a1's 1,280-facet sphere at element size) makes the mesh follow the file's tessellation. Opt-in `fidelity: exact (default) \| approximate { tolerance, max_level }`: S0 builds an *effective surface* - sharp features (dihedral above `feature_angle_deg`, intersection curves, rims) kept exactly, everything else smoothed/decimated within the Hausdorff `tolerance`; S4 caps refinement at `max_level` (SAMR-level analogue); S9 may slide surface nodes within the same tolerance. P3 is then measured against the effective surface (this is D-6's question, answered per run by the user's choice, not a correctness knob: the default stays exact). Acceptance: a1/a4 element count and `[V4]` against exact mode, Hausdorff to the input reported, sharp edges of a2/a3/a6 unchanged | T2 | - | no | ◐ 2026-10-18: `fidelity: {mode: exact|approximate, tolerance_frac}` landed in S9 (smooth-surface nodes collapse/slide within the tolerance of the input; sharp features, curves, box exact; level cap = existing `sizing.max_level`). a1 bad 13,889 -> 27, tets -35 %, [V13] PASS; a3 -> 615, tets -23 %, [V5] WARN (expected). Open: S0-level decimation of the effective surface (M-4.5), [V13]/[V5] measured against the effective surface in approximate mode |
-| M-4.6 | Resolution derived: the three `auto` combinations; D-10's options `thin_material`, `thin_gap`, `far_field`, every value; `curve_cells` re-measured; the fractions retired (G1, R-E4, R-E6) | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ◐ 2026-11-05: first version of the three `auto` combinations - `background: auto` = 0.05 of the diagonal fitted to the box, `max_level: auto` = 2, `inputs[].max_level: auto` follows the global (`AUTO_BACKGROUND_FRAC`/`AUTO_MAX_LEVEL`); gap/LFS refinement removed from the pipeline (D-10(a) revised by the owner). D-10's option set, `curve_cells` re-measurement and retiring the fractions open. Numbers in `PLAN_mesh_generation_low_samr.md` |
-| M-4.7 | A-10 forging fixture and the G4 gate: ~~band,~~ thin gap (via §7.4, D-15), sheet and marked contact in one mesh | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** — cross-section through the contact centre | ○ |
-| M-4.8 | `FaceTagOrientation` per member; one geometric side per contact face (MG-07) | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● 2026-10-17: geometric (elem+, elem-) per face, per-member orientation naming each component's inside (contact faces carry opposite signs); INP surfaces `IFACE_X_IN/OUT`; `[V6] tag_orientation` fails the pre-fix document (a6a 893 of 32,180) and passes the new one |
-| M-4.9 | The thin family A-17..A-20: tilted, irregular and non-uniform thin plates and gaps, orientation invariance (R-B3) | T2 / T3 | GLM 5.2 Max / GPT 5.6 Sol Medium; Kimi K3 Max / GPT 5.6 Sol Xhigh | **yes** — cross-sections of every fixture, A-17's five orientations side by side | ○ |
-| M-5.1 | Quality census by arm and dimension; G4-3 post-snap | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ✓ 2026-11-07: census by arm and needle/sliver (2026-10-17); **G4-3 PASS** - after S7 the lattice's min dihedral is 29.8-54.7 deg and Abaqus AR <= 3.97 on a1/a3/a4/a6a/a8, no transition tet below 10 deg (`g43_transition_quality.py`); the transition templates are not where `[V4]` fails, so D-5's SAMR fallback has no trigger |
-| M-5.2 | Quality face triangulation in the J1 cache — gate. **First step landed in measurement (2026-10-18): coplanar neighbouring input triangles merge into convex polygon facets (`merge_coplanar_convex`), so an STL rectangle's diagonal is no longer a constraint edge (owner screenshot of a6b's plate).** zm1 vs z24: tets a3 -5.2 %, a6a -2.3 %, a6b -2.1 %; [V13] max/h a3 34.9 -> 15.3 %, a6a 30.6 -> 12.0 %; cover a6a 99.569 -> 99.780; cont a3 99.975 -> 99.961 (to explain before landing). **z31 (all of it, 2026-10-18): no status regression on the 27-case matrix, 738 tests; one on the reference set - case 2 `[V9]` PASS -> FAIL, one node at a transversal junction (surfaces meet at 45-57 deg; component 1's wedge inside the cell 1 % of eps thick), bisected to the merge (z25/z26/z27 PASS, z28 FAIL). Fixed by never merging a triangle with a vertex on an intersection curve (zj1: `[V9]` PASS, on 99.968 = z24, cover 99.944 -> 99.950); full matrix re-run as zj1; R-P2 byte-identical (1 vs 8 threads) on 10 cases.** **zj1 vs z24 (27 cases + reference + 738 tests): no status regression; [V5] WARN->PASS on a4/a4b/a15; reference statuses identical to z24 (case 2 [V9] PASS). The barrier gives back part of z31's gain where intersection curves dominate: a3 [V5] PASS (z31) -> WARN (= z24), a9 [V9] PASS (z31) -> FAIL (= z24), a3r on 99.817 -> 99.310 (z24 99.308), misattr a3r 0 -> 4, a12 1 -> 4, a7a 5 -> 8 (all [V5] WARN already). Follow-up: a narrower junction barrier that keeps z31's a3/a9 gains without the case-2 node.** **Two narrower barriers refuted (2026-10-18): locking only the edges at a curve node (zn1) is identical to zj1 on a3/a3r/a12/a9/a8/a8_r/a6a/a7a to within 0.002 pt; locking only junctions within `feature_angle_deg` of parallel (zn2, 127 nodes) fails case 2's `[V9]` again, because that junction meets at 45-57 deg - it is transversal, and the earlier "near-tangent" wording was wrong.** Tets vs z24: -6 to -27 %; cover a8 83.5 -> 96.6, a8_r 82.7 -> 96.3, a9 74.7 -> 99.3. | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ◐ |
-| M-5.3 | Near-edge trace points, constrained to exact surface points (MG-11). **Owner-observed 2026-10-17:** a lattice node just off the interface leaves cut nodes a sliver's height from it, so the interface carries a fan of near-zero-AR triangles (screenshot: interface line with a lattice vertex a few % of h below it). Census on a1/a3: 4-7 % of faces have min angle <5 deg; ~80 % are needles whose short edge has a cut node at one end (cut-cut ~45 %, cut-lattice ~34 %). Remedy order: (1) relocate a lattice node within a measured fraction of h onto its exact surface point when every incident tet stays valid (CISAMR r-adaptivity; the S7 pitfall about consuming the cut was at full cap on a coarse sphere - re-measure with P3 and [V4] side by side), (2) merge cut nodes closer than that fraction along one trace. Gate: [V4] min angle / AR distribution and an explicit-dynamics stable time step (min inradius) per case, P3 not worse | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ○ |
-| M-5.4 | S9 interior improvement under P3. **Owner gate (2026-10-18): min dihedral >= 10 deg and AR < 10 (Abaqus-style: longest edge over shortest altitude, equilateral 1).** Census z24: AR>=10 a1 25.8 %, a3 16.7 %, a6a 10.2 %; 82-90 % of bad tets are needles; the shortest edge of 99-100 % of them collapses legally under classification (u onto v only if v lies on every surface/curve/box plane u lies on). Python prototype (scratchpad `collapse_proto.py`, greedy, validity + quality-improving + region-boundary-on-surface checks) on a1: bad 27.4 % -> 2.0 %, tets 50,665 -> 30,954, worst AR 9,590 -> 120, worst dihedral 0.03 -> 1.13 deg; but sphere volume -0.39 % (surface nodes sliding along a faceted sphere) - needs a Hausdorff/volume bound per collapse. Then flips (2-3/3-2/edge removal) and constrained smoothing (interior free, surface in-plane/projected, curve along curve), Stellar/MMG-style, deterministic (priority by quality then NodeKey; parallel by independent sets) **Flat folds (zu1, 2026-10-18): the worst tets S9 left (AR ~5e7 on a7a_r/a7b_r/a8_r, untouched over six passes) are flat tets lying IN the inclined plate surface - the quad's two sides on different diagonals, every node pinned. `try_unfold` (mixed-material 3-2 flip around the tagged diagonal, tag records moved to the coplanar faces, no node moves): worst AR a7a_r 5.3e7 -> 2.6e6, a7b_r 5.3e7 -> 199, a8_r 5.4e7 -> 1.1e7; `[V5]` WARN -> PASS on a7a_r/a7b_r, misattr a8_r 28 -> 23; the other 23 cases and the reference statuses identical, 738 tests, R-P2 on the three. Next: the remaining flat tets with ONE tagged face (a7a_r 2, a8_r, a11 2.5e7).** **zw2 (2026-10-18): weld-scale unfolds as a final sweep** (`ImproveOptions::weld` = 0.1 eps, after the passes; inside the passes it cost p1 +165 bad tets, zw1): a8_r worst AR 1.08e7 -> 2,686, bad 3,764 -> 3,750, misattr 23 -> 20; p1 bad 55,269 -> 55,226 (covered -1.5e-7, contained -7e-8, sub-eps, D-13); a9 bad -3; every other case and the reference statuses unchanged; 738 tests; a8_r/a7a_r/a9 byte-identical at 1/8 threads. **2026-10-19, what bounds exact mode on a faceted sphere:** of a1's 1,561 tets still at AR >= 10 after S9, 959 (61 %) have a node at an input vertex of the 1,280-facet sphere - a node on three or more facet planes, which no exact-geometry move may displace (refusal 230 is the largest class). That residue is the optional approximate mode's (M-4.5b: a1 -> 27 bad). The other 39 % are the next target: needles between nodes on different facets and slivers whose fix needs an edge split or a face split, operations S9 does not have yet. | T3 | Kimi K3 Max / GPT 5.6 Sol Xhigh | no | ◐ 2026-10-18: `improve.rs` S9 landed - classified collapse + interior 3-2/2-3 flips + constrained smoothing (flat faces, facet creases, box planes, straight curves), geometry-exact: a1 bad 13,889 -> 1,689, a3 42,655 -> 3,435, a6a 26,473 -> 149, tets -7..-27 %, [V13] identical. Next: what pins the remainder (input vertices of faceted curved bodies -> M-4.5b), then optimisation-based smoothing for the worst AR. **2026-11-06, owner merged the interior pattern search** (after the mean step, interior nodes not touching an all-tagged tet try each axis both ways at a shrinking step, kept only if the star's worst AR strictly falls): bad tets fall on every case but a5 (+19): p1 49,969 -> 45,897, a9 15,945 -> 12,566, a6b 253 -> 53; P3 moves by ~1e-6 both ways. **2026-11-07 (paused here, owner):** the owner's AR counts in `[V4]` used the radius ratio, not the owner's Abaqus AR that S9 optimises (5-500x apart on the worst tets) - fixed (`worst_abaqus_aspect_ratio`); S9 wrote nothing back on a flip- or smoothing-only run (no matrix case, output unchanged) - fixed; approximate mode (owner: the main path for quality) stamped and graded (`V13.within_tolerance`). AR>10 exact -> approximate: a1 1,052 -> 22, a3 2,872 -> 449, a4 2,371 -> 62, a5 2,424 -> 5, p1 38,217 -> 4,607; plate cases unchanged. Acceptance not met; handover in PLAN_mesh_generation_low_samr.md "M-5 交接". **Continued the same day:** sheet-fold removal by ring re-triangulation (`try_unfold_sheet`), same-surface record merge in collapse, sub-weld degenerate faces ignored for plane tests, and general edge removal (`try_remove_edge`) after the passes: approximate a11 worst AR 1.35e7 -> 9.99 (`[V4]` PASS), a7a_r 2.3e6 -> 29, a4 376 -> 141, p1 1.97e4 -> 1.25e4; exact AR>10 down 10-30 % on every case; no status change, exact P3/volume identical, R-P2 on seven cases. Approximate cases at AR <= 10: a2, a11, a14a, a15. Then surface edge flips in S9's final rounds (`try_surface_flip`; most needle interface triangles are interior to one escalated cell, so J1 does not bind them): exact AR>10 56,091 -> 48,379, approximate 10,092 -> 9,173, no status change; one tet's min dihedral falls on a9 (approx) and a12 (exact), a9 exact on-surface -1.2e-6. Then collapse judges smoothness only on the faces it keeps (`smooth_at_without`): approximate AR>10 9,173 -> 6,642, a1/a4/a5 reach AR <= 10 (approximate cases at AR <= 10: a1, a2, a4, a4b, a5, a11, a13p, a14a, a15); exact unchanged. Approximate mode then merges within eps away from intersection curves (a8 AR>10 827 -> 189; matrix 6,642 -> 5,720; a9 <10 deg +13). Then S7 refuses a surface snap that slants a lattice edge to within eps of a locked curve without meeting it (`snap_slants_past_curve`): exact a8 AR>10 1,677 -> 378, a7b 37 -> 1, approximate a7b reaches AR <= 10; cost p1 +200 exact, on-surface -2.5e-5. Then collapse along intersection-curve chains (per-segment curve ids, straight within eps, duplicate curve-edge guard): approximate AR>10 5,635 -> 4,930 (a3 279 -> 132), exact 47,228 -> 46,900, no new FAIL. Then nodes on straight curves are smoothed along them: approximate AR>10 -> 3,801, exact -> 45,028; 12 of 26 approximate cases at AR <= 10 (cost a8 approximate 112 -> 183). **2026-11-08 (paused here, owner):** midpoint collapse (approximate; exact on interior edges), edge split, two alternations of passes and final rounds, and curve slides (`try_curve_slide`: a node on a straight curve moves along it, the curve unchanged) take approximate AR>10 to **1,035** (16 of 26 cases at AR <= 10) and exact to **36,532**, no status change. a3's "wedges" are not in the input (its surfaces meet at 33-65 deg) - no owner decision on reshaping is needed. Handover order in PLAN_mesh_generation_low_samr.md "M-5 交接". |
-| M-6.1 | S10 as a stage; the partition flood fill built; no `s10_regions` | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● 2026-10-17: `partition_tets` flood fill (sheet faces block), `-1` on non-tets; `[V8]` agrees on all cases, a11 = 2 |
-| M-6.2 | The box as an S8 constraint, S11 trim before quality, INP, `[V10]`; `mesh` exits 0 (MG-13) | T3 / T2 | Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ 2026-10-17: no trim needed - each axis stretched so whole cells tile the domain (`SizingField::scale`, unit cube byte-identical, p1 -6 % tets); S11 writes `<stem>.vtu`/`_contract.vtu`/`.inp` and `mesh` exits 0; `[V10]` PASS on all 26 cases; open: unmapped-key fixture, A-12 domain-plane sweep |
-| M-6.3 | `[V11]` compare mode | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ● 2026-10-17: `mesh-verify --compare A B [--mode strict|topology]`, negative tests |
-| M-6.4 | Validation on exported meshes (GT-1..4, GT-6) **2026-10-19: FEM smoke on every exported INP (zs10): 29 of 29 PASS** - all 26 matrix cases and the 3 reference cases, up to 3.1 M C3D4 (a9, p1): 0 non-positive Jacobians, mesh volume = box volume, stiffness symmetric to 1e-14 relative, CG converges (SPD), linear patch test reproduced to 1e-9..1e-11 relative, 0 free faces off the box, 0 faces on 3+ tets. `full.sh` now runs it on every matrix. Open: GT-1..GT-3/GT-6 (synthetic suite twice, reference compat diffs, visual acceptance). | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — cross-sections and reference side-by-sides | ◐ 2026-10-17: `fem_smoke.py` (positive Jacobians, SPD, P1 patch test) passes on a2; the matrix run and GT-1..4/6 open |
-| M-6.5 | Performance envelope (GT-5). **2026-10-18, sequential re-time on an idle machine: zj1 a3 19.1 -> 30.7 s, a4 80.8 -> 157.5 s against z24.** S8 doubled (a4 66 -> 122 s with 0 escalations) and S9 adds 5 s / 21 s. Bisected over z25..z30: the merge (z28) doubled S8 - the face-trace pass visits every lattice face (~2.6 M on a4) and scanned the whole surface each time, and `Vec<Vec3>` polygons made that scan slower than fixed triangles. Fixed by a per-component bucket grid (`PointClassifier::polygons_near`, `cut::polygon_query_box`) and allocation-free rejects in `trace_on_face`/`clip_to_halfspaces`: byte-identical, **a4 S8 28 s (z24 66), total 63.6 s (z24 80.8); a3 S8 12 s, total 19.5 s (z24 19.1)**. S9's whole-mesh scans and face census parallel (`bad_tets`, sorted pairs): a4 S9 26 -> 16 s under load, byte-identical on 7 cases. Full matrix zp2 (face index): 116 delivered/contract VTUs byte-identical to zj1, 738 tests, matrix wall 4,485 -> 2,548 s (p1 1,825 -> 533, a9 1,385 -> 963, a4 163 -> 82). Open: S9 moves are serial; rebuild 3.3 s on a4. **2026-10-19: the table exists (`perf_envelope.py`, per case: tets, stage time, slowest stages, peak RSS, B/tet against B.4 and M-1.3).** Time: a3 15.5 s, a4 46.9 s, a8 70.6 s against the M-1.3 budgets 16.6 / 83.8 / 125.1 s - within (matrix run, 3 jobs). **Memory is over B.4's envelope by ~4x: 1,200-2,100 B/tet peak against ~300** (B.4: 1.5 GB of mesh state at 20 M tets), every case; the peak grows mostly in S7 (+500 MB on a9) and S8 (+2 GB on a9). First cuts (zs11, byte-identical): S8's per-face chord buffer made sparse (it was mine, zs1: +400 MB on a9), the face-scan's duplicate face set removed, edge-node map only for edges a cut node splits, `CellResult` inline storage 8 -> 2 tets, the print-only S8 censuses run under `RUSTMSPT_PLC_DIAG` only (~400 MB, and a4's S8 23 -> 15 s in production), the s11 snapshot written without cloning the document: a4 S8 peak 1,779 -> 1,206 MB without the diagnostic variable. Open: S7's +500 MB, S9 (+150 MB on a4: document and Mesh held together), the §7.4 attempt transient. | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ◐ |
-| M-6.8 | **Throughput (owner 2026-10-18: multi-core, GPU and memory/algorithm work move up the schedule, because slow tests waste time).** Measured on matrix zw2 (gated, 27 cases, 2,193 s of stage time): **S8 70.9 %**, S9 8.7 %, S6 7.0 %, S11 3.1 %, the rest under 3 % each; **a9 alone is 40 % of the matrix** (S8 667 s of 880), p1 23 % (S8 353 of 494). Order: (1) `[S8-TIME]` sub-phase timers and CPU-utilisation on a9/p1 to find the serial part of S8 (the escalated-cell assembly loop is sequential by design for `face_steiner` interning; per-cell PLC work can be computed in parallel and interned in a serial pass in index order, R-P2); (2) the same for S6 (classification queries) and S9's remaining serial moves (independent-set batches); (3) peak RSS per stage, then memory-bound structures on the 3 M-tet cases; (4) a tiered test loop: a fast subset (<5 min) for iteration, the full matrix + reference + determinism only before a commit; (5) GPU (M-7) only where a profile shows a data-parallel hot spot that survives (1)-(3) - S6 point location and verifier distance queries are the candidates, behind certified f32 filters with exact CPU fallback. Acceptance: matrix wall time halved from 2,548 s with every output byte-identical, 1 vs 8 threads byte-identical. **Step 1 done (zs1, 2026-10-18):** `[S8-TIME]` laps + a 1 Hz CPU sample (perf is unavailable, paranoid 3) found four costs, each removed with output identical to zw2 (52 VTUs, ConfigHash aside; 738 tests; reference unchanged; a8/a9/p1 byte-identical at 1/8 threads): the pierce map walked the lattice once per locked curve (`curve_pierce_points_grouped`, a8 68 s -> 0.15 s); the T-junction repair rebuilt a face set and matched every face against every hanging node serially per round (parallel incidences, a8 7.9 -> 2.2 s); §7.5 region labels of §7.4-meshed cells now precomputed in parallel (`region_records`, a8 assembly 16 -> 5.8 s); the print-only P3-by-path census scanned every input triangle per corner (`TriIndex::nearest`, a9 66 -> ~2 s); plus the face scan traced in parallel with the probe env read hoisted. **Matrix stage time 2,193 -> 1,391 s (-37 %), S8 1,555 -> 629 s (-60 %); a9 880 -> 456 s, p1 494 -> 279, a8 150 -> 86.** Now: S8 629, S9 218, S6 196 (rerun per K1 pass), S11 76, S7 67. Next: S6 cross-pass reuse, S9's serial moves, S8's parallel phases (per-cell 32 s, §7.4 attempt 42 s on a9). **S6 reuse (zs2):** the S6 classifier is built once for every K1 pass, the cut's restricted/merged classifier once (rebuilt only if `active_face` changes), and per-vertex parity answers are memoised by exact coordinates across passes (`classify_lattice_memo`; counts kept so the statistics match): S6 196 -> 64 s, matrix stage time 1,391 -> 1,173 s (from 2,193), output identical to zs1, 738 tests, a8/a3 byte-identical at 1/8 threads. **S2 overlay index (zs3):** `build_overlay_constraints` scanned the whole intersection registry per curve segment and `atomic_edge_nodes` per (relation, edge); both now read indexes built once in registry order (vertices per owning triangle, (node, alias) per source edge): a9 overlay 17 s -> 0.07 s, matrix S2 49 s -> ~2 s, output identical to zs2, 738 tests, a3/a9 byte-identical at 1/8 threads. Matrix stage time now ~1,190 s (from 2,193; load noise ~2 %): S8 626, S9 204, S6 75, S7 71, S11 66, snapshot-s08 53. Open: VTU writes ~40 MB/s (`io/vtu.rs` is shared with `main` - change it there first; another session is committing on `main`), S9's serial moves, S8's parallel phases (a9 per-cell 32 s, §7.4 attempt 42 s). **S9 quality cache (zs4):** per-move timers showed a8's S9 (10.2 s) spending only 3.9 s in moves and the rest in three whole-mesh bad-tet scans per pass; each tet slot now caches its AR and gate result and every write to its nodes or to a node's position marks it stale (`Mesh::bad_list`), so a scan re-evaluates only what moved: a8 S9 10.2 -> 6.5 s, matrix S9 204 -> 151 s, output identical to zs3, 738 tests, a8/p1 byte-identical at 1/8 threads. **Matrix stage time 2,193 -> 1,176 s (-46 %).** Remaining by stage: S8 636, S9 151, S6 77, S7 76, S11 75, snapshot-s08 58. **VTU writer (main `e5ab4ec`, merged `6d28654`):** the delivered/snapshot files are ascii and `save_vtu` formatted every value serially (0.7 s of ~1 s per 90 MB file); ascii arrays are now formatted in parallel 16,384-value chunks joined in order, arrays borrowed instead of cloned, appended payloads streamed - bytes identical (cmp on a8's 4 files). zs5 (merge): output identical to zs4, 746 tests, a8 1/8 identical; S11 75 -> 47 s, snapshot-s08 58 -> 41 s. Matrix stage time ~1,200 s against 2,193 (3 concurrent jobs make single runs +-5 %). Next: S8's parallel phases (a9 per-cell 32 s, §7.4 attempt 42 s at ~6 of 8 cores), `cut_to_doc` (a8 1.5 s serial), S7 per K1 pass. **S6 winding path (2026-10-19):** a8/a9/p1 classify their self-intersecting solids by generalized winding number, a sum over every triangle per vertex (a9 ~10 s of S6). Replacing it by the signed ray-crossing count for closed solids made a9's S6 10.9 -> 1.0 s byte-identical but **broke a8** (on-surface 0.99999 -> 0.235): its struts are clipped by the box and S6's triangles carry no caps, so the surface is not geometrically closed (GWN 0.0001..0.36 where the signed count says +-1) - refuted, reverted. Kept: the projection grid's cap 128 -> 512 cells per axis (a superset filter, identical by construction; a9 S6 first pass 13.4 -> 10.0 s). | T1 | - | no | ◐ **2026-11-05:** gap/LFS refinement removed - matrix mesh time 1,148 -> 641 s (a9 338 -> 173 s, p1 243 -> 104 s); the runner's S8 census is opt-in (`--diag`, a quarter of S8 on a8). Self-intersecting inside tests measured at 264 us/call (a9 ~1 M calls); a winding-number tree and per-shell parity both refuted (supplement LS-7). |
-| M-6.6 | `output.interface: welded \| split` — the user's interface export (D-4), `split` as node-star sectoring (MG-14) | T3 / T2 | Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — Feature Edges of the split export | ◐ 2026-10-17: `output.interface: welded | split` + `split_components`; node-star sectoring, `**SPLIT` map lines + `_split_map.csv`, `[V10]` traces copies through the map (negative test); a6a/a3 split INPs: free faces off the box = 2 x cut faces, no triple faces; open: crack-front and three-way-junction fixtures, a solver run |
-| M-6.7 | `output.interface: cohesive` — sub-`t_sheet` gaps as a cohesive layer on both walls (D-8, §12.1); `SheetPairOffset`/`SheetThickness` retained at S8b | T3 / T2 | Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium | **yes** — cross-section through the gap | ○ |
-| M-7 | Certificate G1 repaired (MG-09), then GK-1, GK-2, GK-3, GG-1 as B.10 **2026-10-19: the precondition (MG-09) is met.** Numerics §6.1 rev 1.4 adds the f64->f32 conversion term to G1 (`C` = Σ over the permanent's products of Π(m+e) - Π m, e = u32(|p|+|d|)); `predicates::orient3d_f32_certified` is the CPU reference of the f32 kernel: MG-09 is uncertain under it, 200,000 near-coplanar configurations certify no wrong sign of the original f64 points, generic ones certify at >= 95 %. Next: GK-1 (the S6 parity kernel proposing, CPU deciding the uncertain ones) against this reference. **GK-1 CPU reference (2026-10-19):** `classify::parity_f32_certified` is S6's parity as the kernel evaluates it (f32 operands with explicit error bounds, a shorter far ray, any uncertain test -> CPU); on a faceted sphere it never disagrees with `parity_along` and certifies >= 95 % of points off the surface. Next: the WGSL shader and host pipeline held to it (llvmpipe here - correctness only). **GK-1 for S6 landed (2026-10-19):** `shaders/s6_parity.wgsl` + `GpuParityPipeline` behind `ParityAccelerator` (`--features gpu`, the shared acceleration policy, >= 100,000 nodes under `auto`). The host supplies each point's bucket in f64; every orient3d is certified under G1 rev 1.4; uncertain vertices go to the CPU - so the mesh is byte-identical (checked on a4 and a9). **This host has a real GPU** (Intel Iris Plus 655, Vulkan; the user is not in `render`, but wgpu reaches it): after the endpoint-free rewrite (line tests reach·det[p - y, dir, x - y], far plane side det[dir, b - a, c - a]): a4 99.96 % of first rays certified, a9 99.6 %; S6 parity on a9 13.4 -> 10.2 s - the kernel is bound by a9's large buckets, and GK-1's indicative 5x is not reached on this integrated GPU. **GK-3 cross-device check (2026-11-06):** `check_determinism.py --accel cpu|gpu --threads N`; a GPU-build matrix meshed with `RUSTMSPT_ACCELERATION=gpu` against a CPU re-run at 8 workers: a4 and a9 delivered volume, contract document and INP byte-identical (Iris Plus 655 / Vulkan, a4 549,044 of 549,250 first rays certified on the device, the rest decided on the CPU). **GK-3 gate in `cargo test` (2026-11-06):** `meshgen_config_tests::two_workers_and_many_mesh_identically` meshes a3 (cube and sphere crossing, so §7.4 and the facet-split fan are on the path) at `cpu_max: 2` and at every worker and requires `[V11]` strict compare to pass on the contract documents (ConfigHash excluded, it covers `cpu_max`); ~20 s in release. **Fast-mode contract test (2026-11-06):** `mesh_verify_tests::v11_picks_its_comparison_from_the_run_s_determinism_mode` - with no mode given, `[V11]` reads `DeterminismMode`: a fast run may differ in a coordinate's last bit (PASS), a strict run may not (FAIL), and neither may rewire a cell (FAIL). In the pipeline, fast mode only stamps the metadata; no stage computes differently under it yet. GK-3 is done for what the pipeline has. **GG-1 measurement on this host (2026-11-06, Iris Plus 655 / Vulkan, `--features gpu`, `RUSTMSPT_ACCELERATION=gpu` vs `cpu`, same binary, meshes byte-identical):** S6 per K1 pass - a4 0.50/0.31 s GPU against 0.29/0.25 s CPU; a9 0.15-0.24 s against 0.05-0.26 s; p1 0.28-0.33 s against 0.15-0.17 s. The GPU is slower everywhere: since the signed ray count (LS-7) S6 costs tenths of a second on the CPU, and device setup and transfer dominate. Consequence: under `auto` a GPU build selects the kernel above 100,000 nodes and would be slower on this machine - the threshold must come from a measurement on the target device (a discrete GPU), not be assumed; the default build has no `gpu` feature, so nothing ships slower today. GK-2 (`mg_quality` for S9's bad list) is deferred on the same evidence: the CPU scan it would replace is milliseconds. Open: GK-2, GG-1 on a discrete GPU, S2/S3 rays (`mg_broadphase`). | T3 / T2 | Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ |
-| M-8.1 | English docs incl. the S8 algorithm page and `AGENTS.md` **2026-10-19:** the S8 algorithm page exists (`docs/{en-us,zh-cn}/algorithms/meshgen-cut.md`: the surface S8 sees, the nodes it adds, faces triangulated once as a function of the face, the three cell paths, side and label rules, declarations, repairs, determinism, every diagnostic variable), linked from both READMEs and AGENTS.md; the stale statements this row lists are corrected in both languages (`gap_cells` default 4 at all sites, the `[V9]` catalog row, the G6-6 table re-measured on the checkerboard, the S8 design statement qualified by P3). Open: the AGENTS.md meshgen section rewrite (cite the plan and specs rather than restate them). | T2 | GLM 5.2 Max / GPT 5.6 Sol Medium | no | ◐ |
-| M-8.2 | Chinese mirror **2026-10-19:** the S8 algorithm page and every stale-statement correction mirrored in zh-cn; every reference row added this session has its zh-cn counterpart. | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ◐ |
-| M-8.3 | This document's upkeep; the review file retired | T1 | GPT 5.6 Luna Max / DeepSeek V4 Pro Max | no | ○ |
+| M-0.1 | As-built spec revision | T3/T2 | | ◐ | text landed 2026-09-23; later as-built notes through geometry 1.7.4 / numerics 1.3.3 / contracts 1.5.1; closes with M-0.2 |
+| M-0.2 | Post-M-2/M-5 spec revision | T3 | | ○ | waits on M-2 and M-5; §8's planned numbers are superseded (§8 note) |
+| M-1.0 | Verifier trust (MG-01, MG-03, MG-08, `[V13]` FAIL) | T2 | | ● | — |
+| M-1.1 | Matrix harness | T2 | | ● | — (`mesh-verify` parallel, byte-identical reports) |
+| M-1.2 | Byte-identity on the matrix | T1 | | ● | last full-matrix run predates M-5: re-run (§14 A-3) |
+| M-1.3 | Time budgets | T1 | | ● | budgets predate the gap-refinement removal and S9's second pass: re-state (§14 A-3) |
+| M-1.4 | P2 baseline at equal fidelity | T2 | | ● | stale since 2026-11-05: re-measure (§14 A-3) |
+| M-1.5 | P3 criterion: containment (MG-02) | T3 | | ● | — |
+| M-1.6 | Conditioning and identity (MG-11) | T3 | | ◐ | move/merge report |
+| M-1.7 | X-pattern lattice, 5-tet checkerboard (D-9) | T2/T3 | MM | ● | — |
+| M-1.8 | Resolution as background × level, given | T2 | MM | ● | — |
+| M-1.9 | Focus-region render harness (R9) | T2 | MM | ◐ | thin-region and transition views; the runner call |
+| M-2.0 | J1 fingerprint mismatch is a hard error (MG-06) | T2 | | ● | — |
+| M-2.1 | Facet recovery (Steiner on the constraint) | T3 | MM | ◐ | folded into M-2.3: what remains is the whole-cell fans below |
+| M-2.2 | Boundary consistency: rim vertices are trace points | T3 | | ● | — |
+| M-2.3 | Delete the whole-cell fan | T3 | | ◐ | fans at the last matrix count (2026-11-05): a9 25, p1 14, a8_r 3, a12 2, a8 / a11 / a6a_r / a6b_r 1; a9's are non-star pieces whose cell-face edges carving cannot recover. The deletion patch exists and is held |
+| M-2.4 | Retire `contact_chamfered_by` | T1 | | ◐ | blocked: the limb's contact strip is thinner than a lattice face, so the declared faces are genuine rim chamfer |
+| M-2.5 | P3 residual audit | T2 | MM | ◐ | text half done (supplement, appendix A); the cutaway half |
+| M-2.6 | Inclined geometry: rotated cases and p1 | T3 | | ◐ | `[V1]`/`[V2]`/`[V3]` PASS on all; p1 `[V9]` FAIL (7 nodes on a 7° knife fin below element size — an input-forced sub-element feature, needs the D-7-style named exception or local refinement) |
+| M-3.1 | The control | T2 | | ● | — |
+| M-3.2 | Delete the five handles | T1 | | ● | — |
+| M-3.3 | Refactor `cut_lattice`; tests | T2 | | ◐ | `cut_lattice` 4,897 → 887 lines in three cuts; `cut.rs` is still 8.3 k lines and `cdt.rs` 10.2 k |
+| M-4.0a | One X per connected closed component (MG-04) | T3 | | ● | — |
+| M-4.0b | Closure per component, no borrowed faces (MG-05) | T2 | | ◐ | a15's opening is meshed off the lid (`[V13]` on 83 %); geometry §15 D-41 items |
+| M-4.2 | T-junction loop: retire or trace upstream | T2 | | ◐ | still fires on a12, a6a_r, a9 (2–3 nodes each) |
+| M-4.3 | Thin gaps via §7.4; `[V7]` on sheets (restated by D-15) | T3 | MM | ◐ | P3 100 % on a7a/a7b; rotated thin cases WARN; `[V7]` non-vacuous on a11 only |
+| M-4.4 | P1 campaign | T2 | MM | ◐ | all fixtures built and in the matrix; open: a9 `[V6]`, a12 `[V6]`, a3r P3, real datasets, placement sweep |
+| M-4.5 | Input decimation as S0 conditioning (D-1) | T2 | | ◐ | superseded in design by LS-2 (`effective_surface.rs`), experimental |
+| M-4.5b | Optional approximate-geometry mode | T3 | | ◐ | wired through pipeline and verifier (`FidelityProfile`, δ certificate); production use waits on LS-3's negative suite |
+| M-4.6 | Resolution derived (`auto`); D-10's options | T3 | | ◐ | `background: auto`, `max_level: auto` landed; gap refinement removed (D-10(a) revised); `thin_material` / `thin_gap` / `far_field` options and retiring the fractions open |
+| M-4.7 | A-10 forging fixture and the G4 gate | T3 | MM | ○ | |
+| M-4.8 | `FaceTagOrientation` per member (MG-07) | T2 | | ● | — |
+| M-4.9 | Thin family A-17..A-20 (R-B3) | T2/T3 | MM | ○ | |
+| M-5.1 | Quality census; G4-3 | T2 | | ● | G4-3 PASS: the transition templates are not where `[V4]` fails; D-5's fallback has no trigger |
+| M-5.2 | Quality face triangulation in the J1 cache | T3 | | ◐ | coplanar merge landed; the bounded in-face refinement GO/NO-GO (a1, a6a) never measured |
+| M-5.3 | Near-edge trace points, exact surface points only (MG-11) | T3 | | ○ | S7's `snap_slants_past_curve` guard landed under M-5.4; the trace-point rule itself not started |
+| M-5.4 | S9 improvement under P3 | T3 | | ◐ **paused** | approximate: AR > 10 1,035 (16 of 26 cases at 0), < 10° 2,338 (4 at 0); exact: 36,532 / 35,645. Handover order in the supplement |
+| M-6.1 | S10 partitions | T2 | | ● | — |
+| M-6.2 | Box as a constraint, INP, `[V10]`, exit 0 (MG-13) | T3/T2 | | ◐ | unmapped-key fixture; A-12 domain-plane sweep |
+| M-6.3 | `[V11]` compare mode | T2 | | ● | — |
+| M-6.4 | Validation on exported meshes | T2 | MM | ◐ | FEM smoke 29 of 29 (2026-10-19); GT-1..GT-3, GT-6 open |
+| M-6.5 | Performance envelope (GT-5) | T2 | | ◐ | table exists (`perf_envelope.py`); memory 3–4× B.4's envelope; S7 +500 MB, S9 holds document and mesh together |
+| M-6.6 | `output.interface: welded \| split` (D-4, MG-14) | T3/T2 | MM | ◐ | `split` built with its map and `[V10]` tracing; crack-front and three-way-junction fixtures, a solver run |
+| M-6.7 | `output.interface: cohesive` (D-8) | T3/T2 | MM | ○ | D-8a..D-8c |
+| M-6.8 | Throughput | T2/T3 | | ◐ | matrix mesh time 2,193 → ~640 s by 2026-11-05; open: S8 per-cell kernel, `cut_to_doc` serial, S9 in the approximate profile (a9 609 s) |
+| M-7 | Certificate G1, GK-1..GK-3, GG-1 | T3 | | ◐ | G1 repaired, GK-1 and GK-3 built; GK-2 deferred (CPU scan is milliseconds); GG-1 needs a discrete GPU — on this host the GPU path is slower |
+| M-8.1 | English docs, S8 algorithm page, `AGENTS.md` | T2 | | ◐ | the AGENTS.md meshgen section rewrite (§14 A-1) |
+| M-8.2 | Chinese mirror | T1 | | ◐ | follows M-8.1 |
+| M-8.3 | This document's upkeep and retirement | T1 | | ◐ | rev 3.5 consolidation done; retirement when §11 is all ● |
 
-Status legend: ● landed and accepted, ◐ partly landed (what is open is named), ○ not started.
-Outside the rollup: **MG-15** (overlapping fan tets) fixed `b61c1fc`; `[V3]` folded faces 0 on
-all nine, both paths.
+Outside the rollup: **MG-15** (overlapping fan tets) fixed `b61c1fc`.
 
-Multimodal capability is required only for M-1.7, M-2.1, M-2.5, M-4.3, M-4.4, M-4.7, M-4.9,
-M-6.4, M-6.6 and M-6.7; every other subtask is completable from text, documentation, logs and
-source. T3 subtasks (M-0, M-1.5, M-1.6, M-1.7's spec revision, M-2.1, M-2.2, M-4.0a, M-4.3, M-4.6,
-M-4.7, M-4.9's invariance diagnosis, M-5.2–M-5.4, M-6.2's box cut, M-6.6's sectoring, M-7's
-certificate) are the semantic critical path
-and should stay with as few distinct implementers as possible; M-1.0, M-1.8, M-4.4, M-4.5, M-6.x's
-export halves and M-8.x are parallelisable against the frozen specs.
+T3 subtasks are the semantic critical path and should stay with as few distinct implementers as
+possible; M-4.4's fixtures, M-6.x's export halves and M-8.x are parallelisable against the specs.
 
 ## 12. Decisions the owner must make
 
@@ -2784,6 +2931,13 @@ D-9 and D-10 were opened on 2026-09-25 with the owner's requirements of that day
 and answered the same day: D-9 — which lattice M-1.7 builds — the 5-tet parity checkerboard; D-10
 — what M-4.6's derived resolution chases — neither answer alone: both policies become user
 options, the recommended answers their defaults, every option built and tested (R-E6).
+
+**State at rev 3.5 (2026-11-16).** Decided: D-1..D-5, D-9..D-13. Provisionally decided on
+2026-11-06, no problem since, awaiting confirmation: D-7, D-14, D-15. Open: **D-6** (the code
+already implements the recommended answer — P3 is judged against the frozen effective surface and
+the original-to-effective displacement is certified and reported, LS-3), D-8a..D-8c (inside M-6.7,
+not started), and two questions this revision adds, **D-16** and **D-17**. D-10(a) was revised by
+the owner on 2026-11-05: the gap field no longer refines the mesh (thin gaps are meshed by §7.4).
 
 | # | decision | if yes | if no | decided |
 |---|---|---|---|---|
@@ -2802,6 +2956,8 @@ options, the recommended answers their defaults, every option built and tested (
 | D-13 | **Move an on-surface boundary triangle to the piece it closes?** A boundary triangle whose corners are all on the surface is placed by a centroid that is itself on the surface; placed wrong, one piece is open and the cell falls to the whole-cell fan. Moving it where both pieces close: a4 whole-cell fans 11 → 0 and on-surface 99.971 → 100.000 %, a3 99.716 → 99.850 %, a8 fans 96 → 39; cost 4 (a4, 2.2e-12) and 53 (a8, 1.1e-10) misattributed micro-slivers inside `eps`, a4 `[V5]` PASS → WARN | land it | first label the sub-`eps` slivers | **(a)**, 2026-09-29, and **as a standing rule**: a change whose only cost is sub-`eps` slivers mislabelled, everything else unchanged or better, is landed without asking and its numbers recorded here |
 | D-14 | **Default `curve_cells` 2 -> 1?** (2026-11-06, after the LFS removal) Full matrix: -7 % tets (a2 -77 %, a5 -72 %, a16 -81 %), a16 `[V13]` FAIL->PASS, rotated contacts' cover +0.5 points; costs a12 cont% -0.005 points, a8 -0.00005 points, a5 volume error 2.8e-8 -> 3.4e-7 | change the default to 1 | keep 2 | **provisionally decided 2026-11-06 (owner took the recommendation; to be revisited if problems show): 1** - `default_curve_cells` and every shipped config/runner now 1.0 |
 | D-15 | **S8b's band templates are unreachable: keep §7.4 for thin gaps or route band regions to S8b?** (2026-11-06) Since §7.1 rev 1.5 every escalated cell is offered §7.4 first, and band templates run only in the escalated branch; §7.4 meshes the gaps exactly (a7a/a7b P3 100 %), so `[V7]` reads 0 band elements on every thin case even where the ladder says Band (a7b 2 regions, a6a/a6b 1) | route Band regions to S8b's one-layer templates (FEM-friendly, P3 must be re-measured; `[V7]` becomes non-vacuous) | keep §7.4 and retire S8b's band path from the delivered pipeline (M-4.3/M-4.7 restated against §7.4; `[V7]` documented as covering sheets only) | **provisionally decided 2026-11-06 (owner took the recommendation; to be revisited if problems show): keep §7.4, retire S8b's band path from the delivered pipeline** - M-4.3/M-4.7 restated against §7.4; `[V7]` documented as covering sheets only |
+| D-16 | **Is a `[V13]` deviation wholly inside `CoincidenceEps` a pass of P3?** (opened at rev 3.5; the owner agreed provisionally on 2026-11-07 after looking at a3's geometry, and the verifier reports such cases as WARN.) Eight exact cases depend on it (Part 0.3); p1's `[V9]` nodes on a 7° knife fin below element size are the same kind of question | *recommended:* a named exception like D-7's — residue below `eps` (and input-forced sub-element features) is counted and reported separately, and the gate stays 100.000 on the rest; §1.2 clause 1 is amended to say so | the eight cases are P3 failures until the sub-`eps` pieces are meshed exactly, which the arrangement cannot distinguish from coincidence | **open** (provisional yes for `[V13]`, 2026-11-07) |
+| D-17 | **Which profile is M-5's acceptance profile?** (opened at rev 3.5.) The exact profile pins nodes to the input's own tessellation, so the input's needle triangles become needle tets (AR > 10: 36,532 exact against 1,035 approximate; p1 alone 20,791). The owner called the approximate profile "the main quality path" on 2026-11-07 | *recommended:* the **approximate** profile is the P4 gate; the exact profile must hold R7, P1 and P3 and report its input-forced low-quality elements (D-7's mechanism) without failing on them | both profiles must reach AR ≤ 10 and 10°: the exact profile then needs geometry it is not allowed to move | **open** |
 
 ### 12.1 Study — a cohesive layer for gaps below `t_sheet` (D-8, 2026-09-24)
 
@@ -2868,6 +3024,8 @@ delivered meaning at every export and stops being a knob (M-4.3).
 
 | what | command | notes |
 |---|---|---|
+| Part 0 per-case tables and totals (rev 3.5) | `python3 data/fixtures/meshgen/acceptance/state_table.py "exact=data/output/m5_ex40" "approximate=data/output/m5_ap40"` | reads the reports kept at the 2026-11-08 pause (`7a3b29d`); produced by `run_acceptance.py OUT --json` and `--approx 0.0025 --json` |
+| Part 0 diagnostic-variable count | the `grep` of §1.2 clause 5 | 28 names at `7a3b29d`, two of them (`RUSTMSPT_CDT`, `RUSTMSPT_PLC_PASS`) only in comments about their deletion |
 | §2.2 default column | `python3 data/fixtures/meshgen/acceptance/run_acceptance.py --json default.json` | at `0a8eb1c`, 2026-09-01; per-case verify JSON under `data/output/acceptance/<case>.json` |
 | §2.2 gated column | `RUSTMSPT_PLC_PASS=1 RUSTMSPT_PLC_DIAG=1 python3 data/fixtures/meshgen/acceptance/run_acceptance.py --json gated.json` | same commit; the runner overwrites the default run's per-case JSON — M-1.1 fixes that |
 | §2.3 reference, both paths | `python3 data/fixtures/meshgen/acceptance/run_reference.py` with and without `RUSTMSPT_PLC_PASS=1` | `RUSTMSPT_REFERENCE_DATASET` at the dataset root; `data/output/reference/summary.json` |
@@ -2891,6 +3049,136 @@ delivered meaning at every export and stops being a knob (M-4.3).
 | §2.3 correction, §6.2 item 18 (rev 3.3) | `python3 reference_resolution.py "$RUSTMSPT_REFERENCE_DATASET"` (Appendix D.2) | reads each reference case's `*RVE_CORNERS`, `*NUM_ELEMENT`, per-section `*SAMR_LEVEL` and log; prints the reference's background and levels beside the ladder `run_reference.py`'s mapping realises here; stdlib only |
 | M-1.7's lattice rows, S-53 (rev 3.3) | `python3 lattice_pattern.py` (Appendix D.1) | stdlib only, exact integer and rational arithmetic, ~2 s; reproduces geometry §3.7's frozen Rule-D rows to every printed digit as its own check, then Rule X and Rule T5; conformity on seven balanced configurations plus the negative control; the uniform-block direction and valence counts |
 | numerics §6/§7/§9 as-built (D-23..D-26) | `grep -rn 'meshgen\|gwn\|winding\|orient' src/gpu/`; `grep -rn gwn_margin_band src tests`; `grep -rn 'two_sum\|two_prod' src tests`; `cargo test --offline --release --lib meshgen::topo` (4 passed) | — |
+
+---
+
+## 14. 2026-11-16 复盘：问题、解决方案与建议
+
+写给业主与接手者。依据：Part 0 的两套暂停基线（`m5_ex40`、`m5_ap40`）、本文件 §11/附录 E、增量计划的
+两份日志、三份规范与 HEAD `7a3b29d` 的代码。本节只提出判断和建议，没有重跑网格，也没有改代码。
+每条给出“现象 → 原因 → 建议”，建议的先后在 C 节。
+
+### A. 文档与流程
+
+**A-1　`AGENTS.md` 已有 342 KB，其中约 250 KB 是网格生成的逐条教训，每个会话都会整体载入。**
+很多条目描述的是已删除的东西（五个环境变量开关、整胞质心扇时代的 §7.6、`gap_cells` 阈值、LFS 源），
+“先测量再动手”一类的通用教训重复了几十次。后果是上下文被占掉一大半，真正仍然有效的规则被淹没。
+*建议（M-8.1 的未完成项）：* 把网格生成教训整体移到 `docs/en-us/lessons/meshgen.md`（归档，保留原文），
+`AGENTS.md` 只留约 40 条仍然约束代码的规则，按阶段（S2/S6/S7/S8/S9/验证器/流程）分组，每条一两句并指向
+归档里的出处；通用流程教训合并成十条以内。工作量约半天，不动代码。本次没有做，因为它超出了“整理
+PLAN 和 Spec”的范围，需要业主点头。
+
+**A-2　同一子任务的状态曾写在四处并互相矛盾。** 例：头部写“LS-1..LS-8 未实施”（实际已大部分落地）、
+“下一步仍是 M-2.6”；§11 的表头日期是 2026-09-28，M-2.3 一格里同时有“○ blocked”和后续三周的进展；
+单元格最长 7,390 字符。*已处理（rev 3.5）：* 状态只写在 §11，一行一个；带日期的叙述逐字移到附录 E；
+头部加了“一处状态”的规则。增量计划同样处理（日志移到其附录 A、B）。
+
+**A-3　三条基线已经过期。** M-1.2（全矩阵逐字节一致）最后一次全量运行早于 M-5；M-1.3 的时间预算和
+M-1.4 的“同等保真度下的单元数”都早于 2026-11-05 去掉间隙加密（大算例单元数减半）和 S9 的第二遍。
+M-5 期间 R-P2 每步只抽查 3–7 例。*建议：* 恢复工作的第一天先立“恢复基线”：两档全矩阵、
+`check_determinism.py` 全量、`perf_envelope.py`、`p2_equal_fidelity.py`（a1/a3/a7a/a8 四例即可），
+把数字写回 Part 0 和 M-1.2/1.3/1.4。纯机器时间，约 1–2 小时。
+
+**A-4　`meshgen` 分支有 201 个提交只在本机**（两个远端都停在 2026-10-19 的 `4b783e8`）。包括整个
+LS 阶段和 M-5。*建议：* 推送到 `origin` 和 `github`。按约定不经业主明说不推送，所以这里只提出。
+
+**A-5　S9 是全管线里规范最薄、测试最少的阶段。** `improve.rs` 3,304 行、二十来种移动、几十个拒绝码
+（230、249、279、304、310、343…），单元测试只有 2 个；三份规范里没有 S9 的规范性章节（主计划 B.5
+只有设计草图）。它的正确性证据只有矩阵。同类问题：`effective_surface.rs` 有 6 个测试，但规范里
+对应的 geometry §15A、numerics §6A 仍标“proposed”。*建议：* (1) 把 `improve_doc_with` 里的 `Mesh`
+构造拆成可单独调用的函数（增量计划已指出这是加测试的前提）；(2) 每种移动一个 5–20 个四面体的夹具，
+每个拒绝码一个反例；(3) M-0.2 时给 geometry 加一节 S9：不变量（界面面只在自身平面内动、曲线形状不变、
+标签与 `[V9]` 的最后一个四面体守卫）、各移动的接受条件、两个 profile 的差别。约 2–3 天。
+
+**A-6　已否定路线的登记停在 9 月。** §6.4 原来只到 X-18，10–11 月否定的二十多条路线散在两份日志里。
+*已处理：* §6.4 增补 X-19..X-34，各指向日志位置。X-15（`gap_cells < 4`）随间隙加密的移除已不再适用，
+表中已注明。
+
+### B. 验收、度量与技术残差
+
+**B-1　M-5 一直按“AR > 10 的个数”推进和汇报，门槛的另一半（最小二面角 ≥ 10°）基本没被跟踪。**
+近似档 AR ≤ 10 的有 16 例，但没有任何四面体低于 10° 的只有 4 例（a2、a5、a14b、a15）；低于 10° 的
+共 2,338 个，其中至少 1,300 个的 AR 已经 ≤ 10。原因：S9 的“坏单元”集合同时看两项，但移动的排序与
+接受只看星形内最差 AR；有几步明确记录了“代价：最小二面角下降”。几何上两项相关但不等价：AR ≤ 10
+只能保证二面角大于约 5°，要保证 ≥ 10° 大致需要 AR ≤ 5–6。
+*建议：* (1) 统一成一个无量纲质量数 `q = max(AR / 10, sin 10° / sin θ_min)`，门槛就是 `q ≤ 1`；S9 的
+排序、接受、最终轮次的目标都改用 `q`，这样不会再出现“AR 变好、二面角变差”的被接受移动。
+(2) runner 的汇总行同时打印两列和“两项都为 0 的例数”，进度卡以后者为准。(3) 改完后先看 4 → ? 例，
+再决定后续。这是恢复 M-5 后的第一个代码改动，约 1 天，风险低（只改目标函数，守卫不动）。
+
+**B-2　`[V13]` 的 WARN 不是 PASS，但进度里常被算作通过。** 精确档 8 例 WARN 靠的是“整体偏差在
+`CoincidenceEps` 以内”的豁免（业主 2026-11-07 看过 a3 的几何后同意，属暂定）。§1.2 的门槛写的是
+100.000。*建议：* 由业主定 D-16（§12）：要么把“eps 以内的残片”写成 P3 的正式例外（像 D-7 那样单独
+计数并报告，门槛对其余部分仍为 100），要么保持 FAIL。我的建议是前者，因为 eps 本来就是输入焊接的
+分辨率，低于它的几何在 S0 就不可区分。
+
+**B-3　两个 profile 都当验收对象，工作量翻倍，而精确档的 P4 在原理上达不到。** 精确档把节点钉在输入
+三角剖分的顶点和面上，输入本身的针状三角形（a1 的 1,280 面球、p1 的孔洞）直接决定了坏单元；36,532
+个里 p1 一例占 20,791。业主 2026-11-07 已选近似档为“质量主路径”。*建议：* 定 D-17（§12）：M-5 的验收
+只对近似档；精确档只要求 R7、P1、P3，并把“输入强迫的低质量单元”单独计数（D-7 的机制已有）。
+这样后续每一步只需把近似档做到严格更好、精确档不退步。
+
+**B-4　a12 的 `[V5]` 体积误差是 22 % 和 20 %，一直以 WARN 留在矩阵里。** 同一份报告里 `[V3]` 的盒体积
+误差是 7e-14，所以网格填满了盒子；a12 的两个实体穿出域盒，最可能是 `volume_expected` 用的是未裁剪的
+输入体积。**未核实。** *建议：* 先用一个脚本把输入按盒裁剪后算体积对比（十分钟）；若属实，验证器里
+`[V13]` 已有 `clip_to_box`，`[V5]` 的期望体积应走同一裁剪，并加一个穿盒夹具。若不属实，那就是真的
+丢了五分之一的材料，优先级升到最高。
+
+**B-5　P3 的结构性残差集中在三类。** (a) 整胞扇（M-2.3）：a9 25 个、p1 14 个，是切不开的非星形块，
+每一个既破坏 P3 又产生坏单元，也是这两例 M-5 残差最大的原因之一；(b) 自相交点阵与旋转接触的覆盖率
+（a8_r 98.2 %、a6a_r 99.0 %、a6b_r 99.6 %），成因在增量计划附录 A 的 2026-11-06 两条里已定性；
+(c) a15 的开口被网格到盖板之外（on 83 %，M-4.0b）。*建议：* 先做 (a)，因为它同时推进 P3 和 P4；
+(c) 是独立的小问题，可随时做。
+
+**B-6　M-5 的剩余坏单元靠 S9 的局部规则已到边际。** 第三遍只带来 4 % 的改善而 a9 的 S9 时间翻倍
+（已否定）；近似档 85 % 的残差在 a9 和 p1，多数是锐边/交线节点旁的扁平单元，最短边小于 δ，收缩无效；
+a8_r 的最差单元需要“收缩 + 先翻转周围”的组合操作。日志里两次得出同一结论：根源在 S8 的面三角化
+（M-5.2）和近边迹点（M-5.3），而 M-5.2 的 GO/NO-GO 至今没测，M-5.3 没开始。
+*建议，按性价比：* (1) 先测 M-5.2 的门槛（a1、a6a：低角份额减半、单元 ≤ +10 %、时间 ≤ +25 %），
+半天就能知道这条路通不通；(2) S9 不再逐类加新规则，改加一个通用操作——**空腔重剖分**：取坏单元最差边的星形（或两层）作为空腔，冻结空腔边界和其中的带标签面，在候选点（空腔边界上的各顶点、核内一点——核心的线性规划和 `fill_non_convex` 的推进前沿填充都已有）中选一种重填方式，`q` 严格变好才保留。它覆盖了“收缩 + 翻转”一类组合操作，而不必为每种组合写规则。注意 X-25：§7.4 的约束内核假定冻结边界就是凸包，不能直接拿来填非凸空腔，所以这里用的是作扇/前沿填充而不是那个内核；(3) 交接顺序第 1 条的“面内定向搜索”保留，只在最终轮次、只对坏单元的节点。
+
+**B-7　标签/交汇类 FAIL 三处，长期挂着。** a9 `[V6]`（13/21 处相邻违规）、a12 `[V6]`（2 处）、
+p1 `[V9]`（7 个节点，位于孔洞一条 7° 刀刃上，楔厚小于单元尺寸，标签经卷绕数核对是对的）。
+*建议：* p1 属于“输入强迫的亚单元特征”，与 D-7 同类，应由 `[V9]` 单独计数并报告而不是 FAIL
+（需业主同意，可并入 D-16）；a9、a12 是真缺陷，按 `parent_cell` 定位到具体格胞后处理，预计都与
+整胞扇同源，做完 B-5(a) 后复查。
+
+**B-8　近似档比精确档慢，且内存是设计包络的 3–4 倍。** 矩阵墙钟 1,064 s 对 1,471 s，差值几乎全在
+a9 的 S9（174 s → 609 s）；峰值常驻内存在 50 万单元以上的算例是 0.9–1.1 kB/四面体，B.4 的包络约
+300 B。*建议：* S9 的第二遍只处理第一遍最终轮次动过的节点的邻域（已有 `dirty` 标记），不要全网格
+重扫；S9 期间文档与 `Mesh` 同时持有的那份拷贝可先释放文档数组；S8 的每胞 Delaunay 是 LS-7 已知的
+最大项，放在质量之后。GPU（M-7）在本机比 CPU 慢，建议搁置到有独立显卡再测。
+
+**B-9　薄特征的验收面很窄。** D-15 之后薄间隙走 §7.4，S8b 的带状模板在交付管线里不可达
+（`thin.rs` 1,533 行，`[V7]` 只在 a11 的片体上非空）；A-17..A-20（倾斜、不规则、变厚度）和 A-10
+（锻造接触）一个都没建，而现有薄算例旋转 23° 后 `[V13]` 就从 PASS 变成 WARN。*建议：* D-15 转正后，
+把 geometry §8 标为“已实现但不在交付路径上”（本次规范修订已加注），决定 S8b 是保留为可选路径还是
+从管线里摘掉；A-17 的五个朝向优先建（一天），它直接检验“与格子方向无关”这一条，比 A-18..A-20 便宜。
+
+**B-10　规范与代码的差距（M-0.2 的范围，本次只做了编辑性整理）。** 需要在 M-0.2 里成文的：
+§7 的实际路径顺序（§7.4 内核 → 面片切分扇 → 整胞扇，以及整胞扇删除后的形态）；S9 一节（A-5）；
+geometry §15A / numerics §6A 从“proposed”转为按实现成文；contracts 中新增的非合同数组与
+`FidelityProfile`/`FidelityDelta`/`CoincidenceEps` 字段的正式条目；§8 的计划版本号（geometry 1.8、
+numerics 1.4、contracts 1.4）已被实际版本号越过，需要重排。
+
+### C. 建议的恢复顺序
+
+| 序 | 做什么 | 依据 | 规模 |
+|---|---|---|---|
+| 1 | 推送分支；立恢复基线；核实 a12 体积；runner 打印两项质量门槛 | A-3、A-4、B-4、B-1(2) | 半天，无算法风险 |
+| 2 | 业主定 D-16、D-17，并把 D-7、D-14、D-15、D-6 转正 | B-2、B-3、§12 | 业主 |
+| 3 | S9 改用单一质量数 `q` | B-1 | 1 天 |
+| 4 | M-5.2 的 GO/NO-GO 测量 | B-6(1) | 半天出结论 |
+| 5 | M-2.3：a9、p1 的整胞扇 | B-5(a) | 3–5 天，T3 |
+| 6 | S9 空腔重剖分；随后按交接顺序清 a9/p1 → a3/a3r → a8/a8_r/a12 → 旋转三例 | B-6 | 1–2 周 |
+| 7 | a9、a12 的 `[V6]`；a15 的开口 | B-7、B-5(c) | 2–3 天 |
+| 8 | S9 单元测试与规范一节；`AGENTS.md` 瘦身；M-0.2 | A-5、A-1、B-10 | 3–4 天 |
+| 9 | A-17 朝向族，然后 M-4.7、M-4.9 其余、M-6.4/6.6/6.7 | B-9 | 之后 |
+| 10 | 性能与内存（S9 第二遍局部化、S8 每胞内核） | B-8 | 之后；若测试节奏受阻则提前 |
+
+第 3–6 步每一步都按既定规则落地：两档全矩阵无状态退步、目标量严格更好、R-P2、文档、Atlas。
+如果第 4 步是 NO-GO、第 6 步的空腔重剖分在 a9/p1 上也不能把 `q > 1` 的数量降一个量级，说明残差
+确实由界面三角形决定，那时应回到 S8（M-5.3 的迹点规则），而不是继续在 S9 上加规则。
 
 ---
 
@@ -3940,3 +4228,525 @@ TestCaseIntersect2: reference background [24, 24, 30] cells of 0.0166667 (cubic:
 TestCaseIntersect3: reference background [22, 45, 45] cells of 0.0614125 (cubic: 3.1e-12), section levels [0, 2] (per section [2, 2, 2, 2, 2, 2, 2, 2, 0]); logged base 0.0868504 = sqrt2 x cell (1.0000001); first 'SAMR levels' 0
     realised today: background 0.0863613 ([16, 32, 32] cells, 1.4062 x reference), finest 0.0431807 (2.8125 x the reference's finest 0.0153531), levels 1
 ```
+
+---
+
+# Appendix E — dated history moved out of the body at rev 3.5 (verbatim)
+
+Nothing here is current state; Part 0 and §11 are. The text is unchanged from the form it had in
+the header and in §11's table cells on 2026-11-08, only re-laid out: one subsection per subtask,
+the subtask cell first (where most rows kept their newest notes), then the status cell.
+
+## E.0 Header and revision notes 3.1–3.4, as they stood on 2026-11-08
+
+**Status: master plan of record from 2026-09-01.** **Committed once, on the
+owner's instruction of 2026-09-24, and to be destroyed when every subtask in §11 is done** (M-8.3):
+the specs, `AGENTS.md` and the docs are the durable record; this file is not. It replaces the previous
+`PLAN_mesh_generation.md` (10,490 lines: the rev-2 plan and 66 recorded steps), which was deleted
+on 2026-09-01 at the owner's instruction. Everything from it that this plan relies on is carried
+here: the findings and numbers it cites in **Appendix A** (keyed by the deleted file's section
+numbers, so a citation like *record §6.49* resolves to A-§6.49), and the design content that lived
+only there — stage designs S9–S11, the ID semantics not in the specs, the determinism modes, the
+GPU/CPU split, the scale envelope, the synthetic test suite, the acceptance-case definitions, the
+GPU phases — in **Appendix B**. An implementer needs this document, the three `SPEC_*.md` freezes
+and `AGENTS.md`'s meshgen lessons, plus the applicable incremental execution plan linked below.
+
+**Incremental execution plan, 2026-11-03 (owner request):**
+[`PLAN_mesh_generation_low_samr.md`](PLAN_mesh_generation_low_samr.md) specifies the low-SAMR
+feature-preserving approximate-geometry algorithm, FEniCS research and measured performance work
+for M-4.5/M-4.5b, M-4.6, M-5 and M-6.5/M-6.8. It supplements this master plan; existing completed
+subtasks stay completed. LS-0 is in progress (first round 2026-11-05, recorded there); LS-1..LS-8 are not implemented. Start with its current-state
+audit rather than treating the historical September §2 below as the latest implementation state.
+The frozen specs remain normative until the supplement's explicit contract revisions land.
+
+**Branch, 2026-10-16.** At the owner's request mesh generation left `main` and continues on the
+`meshgen` branch, in the worktree `~/workspace/src/RustMSPT-meshgen`; `AGENTS.md` (§1) has the
+merge rules. Experiment outputs (`data/output/`, every `acceptance_*`, `bin_*` and
+`data/output/patches/`) moved with it, so relative paths in this plan resolve from the worktree root.
+Nothing in the mesher changed in the move (a2/a4 byte-identical apart from `ConfigHash`); the next
+step is still M-2.6.
+
+Written after a review of the record, the three specification freezes, the shipped code at
+`0a8eb1c`, and a fresh measurement of all nine acceptance cases and the reference dataset on both
+S8 paths (§2). The review's findings are §6; the work is §7.
+
+**Revision 3.1, 2026-09-23 — the 2026-09-11 review is merged here.** `PLAN_MESH_GEN_REVIEW.md`
+(fourteen findings MG-01..MG-14, four errata, an implementation order and a reproduction script,
+written against `891badc`) is absorbed into this document and retired: its findings are §6.5 and
+the subtasks they own (M-1.0, M-1.5, M-1.6, M-2.0, M-4.0, M-4.8, the rewritten M-5.3, M-6.1,
+M-6.2, M-6.6 and M-7), its errata are applied in place, its verification record is Appendix A
+(`§R`), and its script is Appendix C. The three specification freezes were audited clause by
+clause against the code at `891badc` on the same day and revised — geometry rev 1.6, numerics rev
+1.3, contracts rev 1.3 — which discharges the *text* half of M-0.1; the code half (the verifier
+changes those revisions describe as normative-but-not-built) is M-1.0. `src/meshgen/` is
+byte-identical between `0a8eb1c` and `891badc` (`git diff --stat 0a8eb1c..891badc -- src/meshgen`
+is empty), so every measurement in §2 stands at both commits. Two owner decisions are open
+(§12, D-6, D-7); D-8 was directed on 2026-09-24 toward a cohesive layer (§12.1, M-6.7) and keeps
+three sub-decisions open; nothing else in this revision waits on the owner. **Rev 3.2
+(2026-09-24)** adds §12.1, M-6.7 and S-52 only.
+
+**Revision 3.3, 2026-09-25 — the owner's requirements of that day**, now **R-E4**, **R-E5**,
+**R-E6** and **R-B3** in §4. (1) Resolution is stated as a **background lattice** and a **maximum
+refinement level** below it (the reference tool's `*NUM_ELEMENT` and SAMR level), and either may be
+given or derived from the geometry: both given, one given and the other derived, or both derived.
+(2) The background's hexahedron-to-tetrahedron split shows the **X pattern** — on every axis plane
+the diagonals of each 2×2 block of faces meet at its centre — instead of one diagonal direction
+everywhere. (3) The two policies derived resolution needs and the geometry cannot supply — how a
+thin region is handled, material and gap separately, and whether the far field is capped — are
+**user options**, the recommended answers their defaults, every option implemented and tested.
+(4) Thin regions are tested **tilted** to the lattice, **irregular** (curved, with an irregular
+outline) and **non-uniform** in thickness, for material and for gaps: every thin fixture today is
+an axis-aligned box of uniform thickness. They become **M-1.8** (the ladder, given), **M-4.6**
+(rewritten: the ladder derived, with the options), **M-1.7** (the X-pattern lattice) and **M-4.9**
+(the thin family, fixtures A-17..A-20), and owner decisions **D-9** and **D-10** (§12) were taken
+the same day — the reference tool's own 5-tet parity checkerboard, and user options. Checking
+the first requirement against the reference dataset found that §2.3's "matched resolution" was not
+matched (§2.3's correction note, §6.2 item 18): `run_reference.py` reads the reference log's face
+diagonal as its cell edge and the first of several per-section levels, and this mesher's
+power-of-two ladder moves the result again — the third case ran at 1.41× the reference's
+background and one refinement level where the reference used two. S-53 and S-54 record the two
+spec gaps the requirements expose. **Appendix D** holds the two scripts behind every new number.
+
+**Revision 3.4, 2026-09-26 — implementation starts, and it is looked at.** The owner's instruction
+on starting M-1: every change is checked **visually as well as by the verifier**, with the
+analysis concentrated where the geometry is hard — **intersection curves, sharp edges and
+corners**, thin regions and lattice transitions. That is **R9** (§3) and its tool **M-1.9**, a
+focus-region render harness that finds those places from the *input* and renders each one
+zoomed and in cross-section, before and after, on a fixed camera. M-1.9 lands with M-1.1, before
+the first subtask that changes a mesh (M-1.8), so every later change has a "before" to be set
+against.
+
+**Rules of this document.**
+
+- **R-N1** applies to every line: the external reference project is cited by role only.
+- **Every measured number names the script that reproduces it** (§13). A measured row with no
+  runnable source is a claim, not a record — three frozen tables and one plan row have been wrong
+  that way (record §2.0, SPEC geometry §15 D-13/D-14).
+- **Phase and subtask ids are `M-n.m`**, so nothing collides with the record's `G*`/`P-*` ids. When
+  this document cites a record entry it uses the record's own id (e.g. record §6.49), and that id is
+  an entry in Appendix A.
+- **Owner decisions taken 2026-09-01** (§12): D-1 yes, D-2 no, D-3 yes, D-4 a user config option, D-5 yes.
+  None remain open.
+- **The standing rule, restated by the owner on 2026-09-01 and binding on every phase (R7):** no hanging
+  node, no non-manifold edge, and — unless the user has asked for a crack (D-4) — the whole mesh is
+  one continuous conforming complex filling the domain box, whose only feature edges are the box's.
+- **The original design goals are re-verified in §2.7** against the shipped code and today's
+  measurements; every gap found there has a subtask.
+- **MG-nn ids** are the 2026-09-11 review's keys, kept so a citation like *MG-06* resolves to §6.5
+  and to the subtask that owns it; **MG errata** (the review's §4) are applied in place and noted
+  where they land.
+- **Owner decisions D-6 and D-7 are open** (§12); they gate the *definition* of P3/P4, not any
+  subtask's start. **D-8 is directed** (2026-09-24): a sub-`t_sheet` gap is delivered as a
+  cohesive layer on both walls (§12.1, M-6.7), with D-8a..D-8c open inside it.
+- **Owner decisions D-9 and D-10 were taken on 2026-09-25** (§12): D-9 the 5-tet parity
+  checkerboard (M-1.7); D-10 user options for both of derived resolution's policies, the
+  recommended answers as defaults, every option built and tested (M-4.6).
+
+## E.1 The rollup's rows, as they stood on 2026-11-08
+
+Status legend then in use: ● landed and accepted, ◐ partly landed, ○ not started, ✓ done.
+
+### M-0.1
+
+**Subtask cell.** As-built spec revision (geometry 1.6, numerics 1.3, contracts 1.3) — text half landed 2026-09-23
+
+**Tier / models / multimodal.** T3 / T2 · Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐ text half landed 2026-09-23; geometry rev 1.7 (M-1.7) recorded; geometry rev 1.7.2 (2026-11-06) records D-48..D-52 as built
+
+### M-0.2
+
+**Subtask cell.** Post-M-2/M-5 revision (geometry 1.8, numerics 1.4, contracts 1.4)
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ○ waits on M-2/M-5
+
+### M-1.0
+
+**Subtask cell.** Verifier trust: MG-01 cap, MG-03 domain at stage 11, MG-08 contract validator, `[V13]` FAIL
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● landed 2026-09-26
+
+### M-1.1
+
+**Subtask cell.** Matrix harness: both paths, logs kept, timing, census extended
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐ harness, both paths, logs, timing, `--focus` landed; `mesh-verify` now parallel and byte-identical (reference case 3 939 s -> 69 s, a8 51 s -> 16 s, 2026-09-29), still overlapped with the next case's meshing (`--jobs`); print-only S8 census parallel (a8 S8 166 -> 146 s)
+
+### M-1.2
+
+**Subtask cell.** Byte-identity on the matrix
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ● all twelve cases, both paths, byte-identical at 1 thread vs default: nine via `check_determinism.py` (`determinism_{gated,default}.txt`), three reference cases in `determinism_reference.txt` (`1fa74df`)
+
+### M-1.3
+
+**Subtask cell.** Time budgets
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ● budget line recorded (`b9aefe5`, host stated): gated a3 16.6 s, a4 83.8 s, a8 125.1 s; reference cases pending
+
+### M-1.4
+
+**Subtask cell.** P2 baseline at equal fidelity
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● table + sweep committed: default meets gated fidelity only on a1 (3.8× the tets) and a7a (4.7×); elsewhere never, within the leaf budget / 2 GB
+
+### M-1.5
+
+**Subtask cell.** The P3 criterion: containment in the effective surface's facets (MG-02)
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ● landed 2026-09-26 (`cont%`/`cover%`)
+
+### M-1.6
+
+**Subtask cell.** Conditioning and identity: the one-ULP pairs under MG-11's constraints (was M-4.1)
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ◐ S2 keeps constructed points on their facets (gated a3 98.51 %, a6a −37 % tets); `[V2]` PASS all nine both paths; move/merge report and default-path a3 regression open
+
+### M-1.7
+
+**Subtask cell.** The X-pattern lattice: the 5-tet parity checkerboard, Rule T5, geometry rev 1.7 (R-E5, D-9 decided, S-53)
+
+**Tier / models / multimodal.** T2 / T3 · GLM 5.2 Max / GPT 5.6 Sol Medium; Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes** — box-face wireframes beside the reference tool's own mesh, transition cutaways
+
+**Status cell.** ● landed `17e5a9d`; cost measured 2026-09-27 (gated a1/a3/a8 on-surface fell), a1/a3 repaid by `a718767`; open: a8 −0.69, a7b −0.2, a6b −0.06 pt gated; default-path `[V9]` a3 closed (`pierces_shared_by_an_edge`, `[V2]` 17 → 0), a6a/a6b open (whole-cell fan apex on the limb edge; M-2.3)
+
+### M-1.8
+
+**Subtask cell.** Resolution as background × maximum level, given; per-input levels; the reference cases at their own resolution (R-E4, S-54, §6.2 item 18)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** (R9) — M-1.9's set, nine cases unchanged; reference-case contacts before/after
+
+**Status cell.** ● ladder, per-input levels and the reference cases on both paths at their own resolution (gated 0.96× / 0.74× / 1.34× the reference's tets)
+
+### M-1.9
+
+**Subtask cell.** Focus-region render harness: intersection curves, sharp edges/corners, thin regions, transitions, from the input; before/after diffs (R9)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — the contact sheets, and the two known defects they must show
+
+**Status cell.** ◐ input-vs-output comparison harness landed (R9); thin-region and transition views, runner call open
+
+### M-2.0
+
+**Subtask cell.** J1 fingerprint mismatch is a hard error; fingerprint = constraint entity ids (MG-06)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● landed `9b9c1a2`
+
+### M-2.1
+
+**Subtask cell.** Facet recovery by Steiner points on the constraint — gate
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes** — cutaway renders at a3's cube edges and an a8 strut junction, before/after
+
+**Status cell.** ◐ 2026-09-29: the facet-split fan's non-star refusal answered by a kernel apex - gated a1 **100.000** and a7b **100.000** (`[V13]` PASS), a8 99.942, a4 99.971, a3 99.716, reference cases 99.597 / 99.789 / 99.939 %; whole-cell fans 0 on a1/a2/a7a/a7b, and after D-12 (one piece where no cap is left) a3 23, a4 11, a6a 4, a6b 1, a8 96 (earlier: move (d) on D-11 (a), +1–8 % tets, slivers for M-5)
+
+### M-2.2
+
+**Subtask cell.** Boundary consistency: facet vertices on the cell boundary are trace points
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ● landed 2026-09-29: a rim vertex on a cell edge adopts the edge's K2 representative; hull classes 0 on a3/a4/a8; a4 99.911, a8 99.833, ref 3 99.854
+
+### M-2.6
+
+**Subtask cell.** Inclined geometry: the rotated cases and p1 pass `[V1]`/`[V2]`/`[V3]` **2026-10-19, p1 `[V9]` located:** its 7 `curve_node_id` nodes lie on a gas cavity's sharp edge (e.g. node 547452 on cavity 5's curve 333) inside cells §7.4 MESHED (path 1) - and every tet around them carries metal. Cell 741532's dump: the cavity's tip enters the cell as five facets, two of them the same node set (`[8,6,4,5]` / `[8,5,4,6]`, two input facets the rim matching folded onto one), enclosing a sliver-thin cavity sub-region whose §7.5 sample (its largest tet's centroid) reads metal. **Corrected the same day, by measurement:** the labels are RIGHT - every tet of cells 741532/741535 carries exactly the region its centroid's winding number against `pore_0004.stl` gives (one pore tet, 8.4e-14, the rest metal). The node is 7.0e-10 from the pore's surface on the edge between input triangles 88 and 89, whose normals differ by **173.2 deg**: the pore has a knife fin with a ~7 deg interior wedge, and at element scale (h ~ 6e-4) the wedge is a sliver no tet centroid around the node falls in. So it is a sub-element thin feature on the INPUT (M-4.3's territory, a fin rather than a gap), not a labelling defect; the facet-orientation relabelling would have been wrong. Next for it: the sizing field reads bending, and 173 deg of bending should already put h at h_min there - checked: the two cells span 4.7-6.2e-4, i.e. the finest lattice level under `h_min` = 8.3e-4 - the field is already at its floor there, so the fin is bound by `h_min_frac`, exactly the A-8 pocket situation. Not a defect to fix in S8; it is the case for the D-7/approximate-geometry decision (a fin sharper than the floor can resolve).
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes**
+
+**Status cell.** ◐ 2026-10-17 (`b7d8c5a`): `[V1]`/`[V2]`/`[V3]` PASS on all fifteen (near-coplanar overlay in S2, M1); whole-cell fans a6a_r 1, a6b_r 1, a8_r 7, p1 29 and p1 `[V9]` 20 open
+
+### M-2.3
+
+**Subtask cell.** Delete the whole-cell fan **2026-10-18:** a3r's 74 whole-cell fans were ONE cause - the facet-split fan's side oracle asked the full sphere about nodes inside the higher-precedence cube, where S6 deactivated the sphere, and found triangles "straddling the surface with no node on it"; `PointClassifier::hidden_by_precedence` makes them sideless: a3r fans 74 -> 0, on-surface 99.310 -> 99.995 %, misattr 4 -> 0, `[V5]` WARN -> PASS, every other case byte-identical (zs6). a12's two hanging nodes (M-4.2) were an Anglada flip laying flat triangles on a rim carrying 40 collinear trace points (a lattice edge in the cube's top plane); `flip_edge` refuses rim-flat flips (unit test from the dumped face). `[V13]` coverage clips straddling facets at the domain box per sample too: a12 covered 0.8696 -> 0.9990 (zs7). Whole-cell fans now: a9 31, p1 29 (10 straddles from a node 1e-6 off an inclined plane; **refuted (zs8):** making any node within `weld` of the component's surface sideless clears them, p1 29 -> 19, but costs a3r 99.995 -> 99.878 % on-surface with `[V5]` PASS -> WARN, a6a `[V5]` PASS -> WARN, and a9/p1 3e-5/3e-6 - a node near the surface is not on it, and the side it is on decides which piece gets the triangles), a12 7, a8_r 4, a6a_r/a6b_r/a8/a11 1. **Held (zs9, 2026-10-19):** dropping a §7.4 facet that lies in one of the cell's own faces (a12's cube clipped by the box at z = 0.6 hands 13-/18-gon facets lying in the cells' top face to §7.4, which cannot then recover the hull) takes a12's meshed cells 12,847 -> 13,343, facet-split fans 656 -> 161, on-surface 0.99905 -> 0.99924, but costs a3 covered -1.1e-5 and a3r -1.3e-5 (one sphere facet loses a sample), also when restricted to facets whose vertices are all boundary nodes - so the facet's caps carry something the face triangulation does not. **Landed scoped to the domain box (zs10):** `plc_attempt` takes the lattice hull and drops a facet lying on a box plane only - a12 on-surface 0.99905 -> 0.99924, contained 0.99895 -> 0.99914, covered 0.99904 -> 0.99913, every other case byte-identical. a12's two `[V6]` violations are inside its remaining whole-cell fans (cells 63634, 78675: "a facet edge is not an edge of the tetrahedralisation" on the y = const facets). **2026-10-19, a9's 31 whole-cell fans (61.7 % of its off-surface area, a9 on% 99.926):** by the facet-split fan's own refusal (`RUSTMSPT_SPLIT_DIAG`): 19 non-star pieces carving could not fill, 6 open-edge classes, 3 edges carried three times, 2 straddles. Of the 28 non-star pieces dumped (`[NONSTAR-PIECE]`, print-only under `RUSTMSPT_PLC_CELL`), **4 are tori** (closed, manifold, Euler characteristic 0: the cell minus a strut through it - no apex and no carving can fill a genus-1 piece; it has to be cut into genus-0 parts) and 24 genus-0. The commonest §7.4 refusal behind them is `covered/want 2.000, flat 0` on a 4-node facet bent by ~6.5e6 `tol`: the slab between its two triangulations is flat at the facet's band, not at `tol`. **Refuted (patch kept, `data/output/patches/m23_band_flat_retry.patch`):** removing such slabs at the facet's band. Everywhere (zs15): a9 31 -> 27 whole-cell fans and P3 up on a9/a6b_r, but a8 cover% 96.625 -> 96.491 and `[V9]` lost on a6a_r/a8_r. Only as a last-resort retry before the whole-cell fan (zs16): P3 up on every case that moved (a9 99.926 -> 99.934, a6b_r disp 0.522 -> 0.475) and `[V9]` lost on a6a_r, a6b_r, a8_r. Why: the slab is ~1 % of an edge thick, not flat, and can be the only tet of its body at a curve node; the kernel cannot see which. A rescue needs a guard that knows the curve nodes (every node on-surface for a component must keep a tet of it), not a thinner band. **Landed with that guard (zs18):** `rescue_keeps_bodies` - recorded on-surface nodes AND every facet vertex must keep a tet of their component, judged at each region's largest-tet centroid. The first version checked only recorded nodes and never rejected (zs17 identical to zs16); a6a_r's failing node was a trace point on a facet. zs18 against zs14: no status change on any case; a9 on% 99.926 -> 99.934, misattributed 48 -> 44, whole-cell fans 31 -> 27; a8_r 99.977 -> 99.979; 759 tests, FEM 29/29, R-P2 holds. Next for M-2.3: the 4 tori (cut into genus-0 parts) and the facet-edge-not-an-edge class. **a12's 6 whole-cell fans (92.4 % of its off-surface area, two clusters 63634-63640 and 78674-78675):** component 1's surface lies IN the cell faces y = 0.209409 / z = 0.390567 (the non-cubic domain puts input planes on lattice planes), so `trace_on_face` sees no crossing there and boundary nodes in the overlap were never `on_patch` - two cells straddled. Marking boundary nodes within 1e-9 edge of a nearby input triangle as on it removes the straddles, but every one of the six then fails `the open edge is one the CELL's triangulation carries`: piece 0 is open along ~66 cell edges on the z = 0.390567 face, where a ~40-point staircase trace of component 1 lies in the face. Measured inert on the matrix (zs19 meshes identical to zs18) and reverted. The open-edge case needs the in-face cap: the part of a cell face a coplanar surface covers belongs to BOTH the boundary and the cap, and the split assigns it to neither. **p1 (2026-10-19):** its 27 whole-cell fans were 10 straddles, 8 edges carried 3+ times, 9 non-star pieces. Every straddle's 'outside' corner sits 1.6e-7 - 2.7e-8 (world) from the body: the trace's crossing on that edge welded onto the node, which was then never recorded on the surface. Recording every node a trace endpoint lands on (new or welded, with its chord's component) in `on_surface`: **p1 27 -> 17 whole-cell fans, on% 99.986 -> 99.989; a9 27 -> 25**; no status change on any case (zs20 vs zs18), 759 tests, FEM 29/29, R-P2 holds. **Then the 'edge carried three times or more' class (p1 8 cells):** dumped (`[BAD-PIECE]`, print-only under `RUSTMSPT_PLC_CELL`), cell 851340's piece is ONE solid that touches itself along edge 9-14 (four triangles on it); joining across twice-used edges leaves it one component, so `manifold_components` cannot split it. `orient_soup_pinched` pairs the four radially and keeps the pairing whose pairs bound solid sectors. zs21 vs zs20: **p1 17 -> 15 whole-cell fans (on% 99.989 -> 99.990), a8_r 3 -> 2**, no status change, 759 tests, FEM 29/29, R-P2 holds. Remaining whole-cell fans: a9 25, p1 15, a12 6, a8_r 2, a6a_r/a6b_r/a8/a11 1 each. The largest class left on p1 and a9 is the non-star piece carving cannot fill (p1 11, a9 ~10 + 4 tori).
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ○ blocked by M-2.1 on the reference cases (2 / 8 / 0 whole-cell fans) and by M-2.6 on the rotated cases (a6a_r 5, a6b_r 6, a8_r 16, p1 30); 0 on all nine acceptance cases since 2026-09-30; the deletion is written and tested (`data/output/patches/m23_delete_whole_cell_fan.patch`, nine cases byte-identical) **2026-11-05:** a12 under a stretched (`auto`) lattice: a face-triangulation flip loop that flipped the edge it had just created straight back (one declined face seeded the exclusion of 5,113 cells) fixed in `constrained_face_triangulation`; and box-clipped bodies' sides on a box plane read just inside the domain (cell 24520, `[V6]`/`[V9]` PASS). Whole-cell fans on the matrix after the LFS removal: a9 25, p1 14, a8_r 3, a12 2, a8/a11/a6a_r/a6b_r 1 - a9's are non-star pieces whose cell-face edges carving cannot recover.
+
+### M-2.4
+
+**Subtask cell.** Retire `contact_chamfered_by`
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ◐ counted (a6a 895, a6b 2,396 gated); blocked: the limb's contact strip is thinner than a lattice face, so the faces it declares are genuine rim chamfer
+
+### M-2.5
+
+**Subtask cell.** P3 residual audit
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — the same cutaways
+
+**Status cell.** ◐ 2026-11-05: text half - per-case cont/cover/on and item counts after the LFS removal, read by cause, in `PLAN_mesh_generation_low_samr.md`; input/output sheets for a3 and a8; **corrected 2026-11-06**: `[V9]` had counted duplicate S2 curves as uncarried - with `CurveShadowedBy` a8 carries all 972 curves, so its 97.8 % cover is not the edge chain; truly uncarried: a3 8, a9 28, p1 14, a12 3, a6a 1
+
+### M-3.1
+
+**Subtask cell.** The control
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● all twelve cases, re-held 2026-09-29 after every M-2 step: gated FAIL sets equal the default's, gated `[V13]` better everywhere (gated a1/a2/a7b 100.000 PASS, a4 100.000, a3 99.927, a8 99.971; reference cases 99.936 / 99.935 / 99.958 % against the default's 95.248 / 96.097 / 96.831 %)
+
+### M-3.2
+
+**Subtask cell.** Delete the five handles
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ● 2026-10-17 (`b7d8c5a`): all five deleted with `subdivide_cell`; matrix byte-identical to the gated column (`acceptance_z12` vs `z13`, 30 files); runners take `--path gated` only
+
+### M-3.3
+
+**Subtask cell.** Refactor `cut_lattice`, tests for the trace and the junction module **2026-10-19, first cut:** the PLC pass, the assembly and the post-assembly checks/repair are stage functions in `src/meshgen/cut/{plc_pass,assembly,plc_checks}.rs` (child modules, so no visibility changes); `cut_lattice` 4,897 -> 1,167 lines; byte-identical on the matrix (zs13) with identical `[PLC]`/`[JCT]`/`[S8]` logs. Tests added: the on-edge rule extracted as `trace_point_on_edge` with two unit tests, and `tests/meshgen_junction_tests.rs` (6 tests). **Second cut (same day):** the stage functions split again - `plc_pass` 491 (+ `scan_faces` 171, `intern_trace_points` 331, `triangulate_faces` 328, `commit_attempts` 355), `assemble` 396 (+ `assemble_escalated` 698), `plc_checks` 160 (+ `census_by_path` 554, `census_bad` 145, `repair_round` 527); byte-identical (zs14). **Third cut:** `cut_lattice` 1,167 -> 887 (its print-only face-trace census is `face_trace_census`, returning `FaceTraceCounts`); byte-identical. Open: `cut_lattice` (887), `assemble_escalated` (698), `census_by_path` (554), `repair_round` (527).
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐
+
+### M-4.0a
+
+**Subtask cell.** One X per connected closed component; the source map (MG-04)
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ● 2026-10-17: one X per body - `input_bodies` splits a file into shells and merges shells whose boxes overlap (a lattice, a cavity stay one); mesher and verifier number bodies alike; a14a/a14b pass every check
+
+### M-4.0b
+
+**Subtask cell.** Closure per component, no borrowed faces (MG-05)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐ 2026-10-17: closure per X over the whole member set (every tag), edges counted over X's own faces - a16 keeps the second cube (`[V9]` PASS, `[V5]` FAIL -> WARN); a15 `[V1]` fixed, its opening still meshed off the lid (`[V13]` 83 %); D-41 items open
+
+### M-4.2
+
+**Subtask cell.** T-junction loop: retire or trace upstream
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐ 2026-10-17: counted on the 26-case matrix - fires on a12 (2 nodes), a6a_r (3), a9 (3), nowhere else; stays until those J1 gaps are traced upstream
+
+### M-4.3
+
+**Subtask cell.** ~~Thin fixtures exercise S8b; `[V7]` non-vacuous~~ **Restated by D-15 (2026-11-06):** thin gaps are meshed by §7.4, not S8b's band templates; acceptance is P3 on the thin cases (a6a/a6b/a7a/a7b and rotations) and `[V7]` non-vacuous on **sheets** (a11: 2,999 sheet faces), with `[V7]` reporting `V7.band_retired` instead of a vacuous band PASS
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes** — limb and gap cross-sections
+
+**Status cell.** ○
+
+### M-4.4
+
+**Subtask cell.** P1 campaign: A-3-ranked, A-4b, A-5, A-9, A-11 open sheet, A-12 non-cubic domain, A-13 defective input, real datasets, placement sweep **2026-10-18, a3r diagnosed:** (1) `[V13]` coverage decided precedence-hiding at the facet centroid, so sphere facets straddling the higher-precedence cube read 4-50 % `boundary_missing` for the part correctly absent inside the cube - now per sample like burial (unit test `a_facet_straddling_a_higher_precedence_body_is_hidden_only_inside_it`; a3r covered 0.99515 -> 0.99686, a3/a4 unchanged). (2) The real P3 loss (on-surface 0.9931) is 779 faces at x in [0.503, 0.558] where the sphere crosses the cube's faces: junction cells (cube + sphere) that §7.4 declines with "a facet edge is not an edge of the tetrahedralisation" (73.6 % of a3r's stranded area; dump of cell 76077: link polygon has no valid triangulation, Steiner round refused) and §7.6 then splits - M-2.1's open refusal class, concentrated on the ranked case because the sphere's facets inside the cube are inactive and its fragments end on the cube face.
+
+**Tier / models / multimodal.** T2 (T1 runs) · GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — one render per new fixture
+
+**Status cell.** ◐ 2026-10-17: A-3r, A-4b, A-5, A-9, A-11, A-12, A-13, A-14a/b, A-15, A-16 built (`generate_p1_cases.py`) and in the matrix; all `[V1]`-`[V3]` PASS; A-11 meets its gate (2 partitions, sheet path wired into §7.4); A-13 conservative refuses by design, A-13p (permissive) passes every check with each repair logged; open: a12 `[V6]`, a9 `[V6]`/`[V9]`, a3r P3 99.31 %, real datasets
+
+### M-4.5
+
+**Subtask cell.** Input decimation as S0 conditioning (D-1)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ○
+
+### M-4.5b
+
+**Subtask cell.** **Optional approximate-geometry mode (owner, 2026-10-18).** A faceted input (a1's 1,280-facet sphere at element size) makes the mesh follow the file's tessellation. Opt-in `fidelity: exact (default) \| approximate { tolerance, max_level }`: S0 builds an *effective surface* - sharp features (dihedral above `feature_angle_deg`, intersection curves, rims) kept exactly, everything else smoothed/decimated within the Hausdorff `tolerance`; S4 caps refinement at `max_level` (SAMR-level analogue); S9 may slide surface nodes within the same tolerance. P3 is then measured against the effective surface (this is D-6's question, answered per run by the user's choice, not a correctness knob: the default stays exact). Acceptance: a1/a4 element count and `[V4]` against exact mode, Hausdorff to the input reported, sharp edges of a2/a3/a6 unchanged
+
+**Tier / models / multimodal.** T2 · - · no
+
+**Status cell.** ◐ 2026-10-18: `fidelity: {mode: exact|approximate, tolerance_frac}` landed in S9 (smooth-surface nodes collapse/slide within the tolerance of the input; sharp features, curves, box exact; level cap = existing `sizing.max_level`). a1 bad 13,889 -> 27, tets -35 %, [V13] PASS; a3 -> 615, tets -23 %, [V5] WARN (expected). Open: S0-level decimation of the effective surface (M-4.5), [V13]/[V5] measured against the effective surface in approximate mode
+
+### M-4.6
+
+**Subtask cell.** Resolution derived: the three `auto` combinations; D-10's options `thin_material`, `thin_gap`, `far_field`, every value; `curve_cells` re-measured; the fractions retired (G1, R-E4, R-E6)
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ◐ 2026-11-05: first version of the three `auto` combinations - `background: auto` = 0.05 of the diagonal fitted to the box, `max_level: auto` = 2, `inputs[].max_level: auto` follows the global (`AUTO_BACKGROUND_FRAC`/`AUTO_MAX_LEVEL`); gap/LFS refinement removed from the pipeline (D-10(a) revised by the owner). D-10's option set, `curve_cells` re-measurement and retiring the fractions open. Numbers in `PLAN_mesh_generation_low_samr.md`
+
+### M-4.7
+
+**Subtask cell.** A-10 forging fixture and the G4 gate: ~~band,~~ thin gap (via §7.4, D-15), sheet and marked contact in one mesh
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes** — cross-section through the contact centre
+
+**Status cell.** ○
+
+### M-4.8
+
+**Subtask cell.** `FaceTagOrientation` per member; one geometric side per contact face (MG-07)
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● 2026-10-17: geometric (elem+, elem-) per face, per-member orientation naming each component's inside (contact faces carry opposite signs); INP surfaces `IFACE_X_IN/OUT`; `[V6] tag_orientation` fails the pre-fix document (a6a 893 of 32,180) and passes the new one
+
+### M-4.9
+
+**Subtask cell.** The thin family A-17..A-20: tilted, irregular and non-uniform thin plates and gaps, orientation invariance (R-B3)
+
+**Tier / models / multimodal.** T2 / T3 · GLM 5.2 Max / GPT 5.6 Sol Medium; Kimi K3 Max / GPT 5.6 Sol Xhigh · **yes** — cross-sections of every fixture, A-17's five orientations side by side
+
+**Status cell.** ○
+
+### M-5.1
+
+**Subtask cell.** Quality census by arm and dimension; G4-3 post-snap
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ✓ 2026-11-07: census by arm and needle/sliver (2026-10-17); **G4-3 PASS** - after S7 the lattice's min dihedral is 29.8-54.7 deg and Abaqus AR <= 3.97 on a1/a3/a4/a6a/a8, no transition tet below 10 deg (`g43_transition_quality.py`); the transition templates are not where `[V4]` fails, so D-5's SAMR fallback has no trigger
+
+### M-5.2
+
+**Subtask cell.** Quality face triangulation in the J1 cache — gate. **First step landed in measurement (2026-10-18): coplanar neighbouring input triangles merge into convex polygon facets (`merge_coplanar_convex`), so an STL rectangle's diagonal is no longer a constraint edge (owner screenshot of a6b's plate).** zm1 vs z24: tets a3 -5.2 %, a6a -2.3 %, a6b -2.1 %; [V13] max/h a3 34.9 -> 15.3 %, a6a 30.6 -> 12.0 %; cover a6a 99.569 -> 99.780; cont a3 99.975 -> 99.961 (to explain before landing). **z31 (all of it, 2026-10-18): no status regression on the 27-case matrix, 738 tests; one on the reference set - case 2 `[V9]` PASS -> FAIL, one node at a transversal junction (surfaces meet at 45-57 deg; component 1's wedge inside the cell 1 % of eps thick), bisected to the merge (z25/z26/z27 PASS, z28 FAIL). Fixed by never merging a triangle with a vertex on an intersection curve (zj1: `[V9]` PASS, on 99.968 = z24, cover 99.944 -> 99.950); full matrix re-run as zj1; R-P2 byte-identical (1 vs 8 threads) on 10 cases.** **zj1 vs z24 (27 cases + reference + 738 tests): no status regression; [V5] WARN->PASS on a4/a4b/a15; reference statuses identical to z24 (case 2 [V9] PASS). The barrier gives back part of z31's gain where intersection curves dominate: a3 [V5] PASS (z31) -> WARN (= z24), a9 [V9] PASS (z31) -> FAIL (= z24), a3r on 99.817 -> 99.310 (z24 99.308), misattr a3r 0 -> 4, a12 1 -> 4, a7a 5 -> 8 (all [V5] WARN already). Follow-up: a narrower junction barrier that keeps z31's a3/a9 gains without the case-2 node.** **Two narrower barriers refuted (2026-10-18): locking only the edges at a curve node (zn1) is identical to zj1 on a3/a3r/a12/a9/a8/a8_r/a6a/a7a to within 0.002 pt; locking only junctions within `feature_angle_deg` of parallel (zn2, 127 nodes) fails case 2's `[V9]` again, because that junction meets at 45-57 deg - it is transversal, and the earlier "near-tangent" wording was wrong.** Tets vs z24: -6 to -27 %; cover a8 83.5 -> 96.6, a8_r 82.7 -> 96.3, a9 74.7 -> 99.3.
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ◐
+
+### M-5.3
+
+**Subtask cell.** Near-edge trace points, constrained to exact surface points (MG-11). **Owner-observed 2026-10-17:** a lattice node just off the interface leaves cut nodes a sliver's height from it, so the interface carries a fan of near-zero-AR triangles (screenshot: interface line with a lattice vertex a few % of h below it). Census on a1/a3: 4-7 % of faces have min angle <5 deg; ~80 % are needles whose short edge has a cut node at one end (cut-cut ~45 %, cut-lattice ~34 %). Remedy order: (1) relocate a lattice node within a measured fraction of h onto its exact surface point when every incident tet stays valid (CISAMR r-adaptivity; the S7 pitfall about consuming the cut was at full cap on a coarse sphere - re-measure with P3 and [V4] side by side), (2) merge cut nodes closer than that fraction along one trace. Gate: [V4] min angle / AR distribution and an explicit-dynamics stable time step (min inradius) per case, P3 not worse
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ○
+
+### M-5.4
+
+**Subtask cell.** S9 interior improvement under P3. **Owner gate (2026-10-18): min dihedral >= 10 deg and AR < 10 (Abaqus-style: longest edge over shortest altitude, equilateral 1).** Census z24: AR>=10 a1 25.8 %, a3 16.7 %, a6a 10.2 %; 82-90 % of bad tets are needles; the shortest edge of 99-100 % of them collapses legally under classification (u onto v only if v lies on every surface/curve/box plane u lies on). Python prototype (scratchpad `collapse_proto.py`, greedy, validity + quality-improving + region-boundary-on-surface checks) on a1: bad 27.4 % -> 2.0 %, tets 50,665 -> 30,954, worst AR 9,590 -> 120, worst dihedral 0.03 -> 1.13 deg; but sphere volume -0.39 % (surface nodes sliding along a faceted sphere) - needs a Hausdorff/volume bound per collapse. Then flips (2-3/3-2/edge removal) and constrained smoothing (interior free, surface in-plane/projected, curve along curve), Stellar/MMG-style, deterministic (priority by quality then NodeKey; parallel by independent sets) **Flat folds (zu1, 2026-10-18): the worst tets S9 left (AR ~5e7 on a7a_r/a7b_r/a8_r, untouched over six passes) are flat tets lying IN the inclined plate surface - the quad's two sides on different diagonals, every node pinned. `try_unfold` (mixed-material 3-2 flip around the tagged diagonal, tag records moved to the coplanar faces, no node moves): worst AR a7a_r 5.3e7 -> 2.6e6, a7b_r 5.3e7 -> 199, a8_r 5.4e7 -> 1.1e7; `[V5]` WARN -> PASS on a7a_r/a7b_r, misattr a8_r 28 -> 23; the other 23 cases and the reference statuses identical, 738 tests, R-P2 on the three. Next: the remaining flat tets with ONE tagged face (a7a_r 2, a8_r, a11 2.5e7).** **zw2 (2026-10-18): weld-scale unfolds as a final sweep** (`ImproveOptions::weld` = 0.1 eps, after the passes; inside the passes it cost p1 +165 bad tets, zw1): a8_r worst AR 1.08e7 -> 2,686, bad 3,764 -> 3,750, misattr 23 -> 20; p1 bad 55,269 -> 55,226 (covered -1.5e-7, contained -7e-8, sub-eps, D-13); a9 bad -3; every other case and the reference statuses unchanged; 738 tests; a8_r/a7a_r/a9 byte-identical at 1/8 threads. **2026-10-19, what bounds exact mode on a faceted sphere:** of a1's 1,561 tets still at AR >= 10 after S9, 959 (61 %) have a node at an input vertex of the 1,280-facet sphere - a node on three or more facet planes, which no exact-geometry move may displace (refusal 230 is the largest class). That residue is the optional approximate mode's (M-4.5b: a1 -> 27 bad). The other 39 % are the next target: needles between nodes on different facets and slivers whose fix needs an edge split or a face split, operations S9 does not have yet.
+
+**Tier / models / multimodal.** T3 · Kimi K3 Max / GPT 5.6 Sol Xhigh · no
+
+**Status cell.** ◐ 2026-10-18: `improve.rs` S9 landed - classified collapse + interior 3-2/2-3 flips + constrained smoothing (flat faces, facet creases, box planes, straight curves), geometry-exact: a1 bad 13,889 -> 1,689, a3 42,655 -> 3,435, a6a 26,473 -> 149, tets -7..-27 %, [V13] identical. Next: what pins the remainder (input vertices of faceted curved bodies -> M-4.5b), then optimisation-based smoothing for the worst AR. **2026-11-06, owner merged the interior pattern search** (after the mean step, interior nodes not touching an all-tagged tet try each axis both ways at a shrinking step, kept only if the star's worst AR strictly falls): bad tets fall on every case but a5 (+19): p1 49,969 -> 45,897, a9 15,945 -> 12,566, a6b 253 -> 53; P3 moves by ~1e-6 both ways. **2026-11-07 (paused here, owner):** the owner's AR counts in `[V4]` used the radius ratio, not the owner's Abaqus AR that S9 optimises (5-500x apart on the worst tets) - fixed (`worst_abaqus_aspect_ratio`); S9 wrote nothing back on a flip- or smoothing-only run (no matrix case, output unchanged) - fixed; approximate mode (owner: the main path for quality) stamped and graded (`V13.within_tolerance`). AR>10 exact -> approximate: a1 1,052 -> 22, a3 2,872 -> 449, a4 2,371 -> 62, a5 2,424 -> 5, p1 38,217 -> 4,607; plate cases unchanged. Acceptance not met; handover in PLAN_mesh_generation_low_samr.md "M-5 交接". **Continued the same day:** sheet-fold removal by ring re-triangulation (`try_unfold_sheet`), same-surface record merge in collapse, sub-weld degenerate faces ignored for plane tests, and general edge removal (`try_remove_edge`) after the passes: approximate a11 worst AR 1.35e7 -> 9.99 (`[V4]` PASS), a7a_r 2.3e6 -> 29, a4 376 -> 141, p1 1.97e4 -> 1.25e4; exact AR>10 down 10-30 % on every case; no status change, exact P3/volume identical, R-P2 on seven cases. Approximate cases at AR <= 10: a2, a11, a14a, a15. Then surface edge flips in S9's final rounds (`try_surface_flip`; most needle interface triangles are interior to one escalated cell, so J1 does not bind them): exact AR>10 56,091 -> 48,379, approximate 10,092 -> 9,173, no status change; one tet's min dihedral falls on a9 (approx) and a12 (exact), a9 exact on-surface -1.2e-6. Then collapse judges smoothness only on the faces it keeps (`smooth_at_without`): approximate AR>10 9,173 -> 6,642, a1/a4/a5 reach AR <= 10 (approximate cases at AR <= 10: a1, a2, a4, a4b, a5, a11, a13p, a14a, a15); exact unchanged. Approximate mode then merges within eps away from intersection curves (a8 AR>10 827 -> 189; matrix 6,642 -> 5,720; a9 <10 deg +13). Then S7 refuses a surface snap that slants a lattice edge to within eps of a locked curve without meeting it (`snap_slants_past_curve`): exact a8 AR>10 1,677 -> 378, a7b 37 -> 1, approximate a7b reaches AR <= 10; cost p1 +200 exact, on-surface -2.5e-5. Then collapse along intersection-curve chains (per-segment curve ids, straight within eps, duplicate curve-edge guard): approximate AR>10 5,635 -> 4,930 (a3 279 -> 132), exact 47,228 -> 46,900, no new FAIL. Then nodes on straight curves are smoothed along them: approximate AR>10 -> 3,801, exact -> 45,028; 12 of 26 approximate cases at AR <= 10 (cost a8 approximate 112 -> 183). **2026-11-08 (paused here, owner):** midpoint collapse (approximate; exact on interior edges), edge split, two alternations of passes and final rounds, and curve slides (`try_curve_slide`: a node on a straight curve moves along it, the curve unchanged) take approximate AR>10 to **1,035** (16 of 26 cases at AR <= 10) and exact to **36,532**, no status change. a3's "wedges" are not in the input (its surfaces meet at 33-65 deg) - no owner decision on reshaping is needed. Handover order in PLAN_mesh_generation_low_samr.md "M-5 交接".
+
+### M-6.1
+
+**Subtask cell.** S10 as a stage; the partition flood fill built; no `s10_regions`
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● 2026-10-17: `partition_tets` flood fill (sheet faces block), `-1` on non-tets; `[V8]` agrees on all cases, a11 = 2
+
+### M-6.2
+
+**Subtask cell.** The box as an S8 constraint, S11 trim before quality, INP, `[V10]`; `mesh` exits 0 (MG-13)
+
+**Tier / models / multimodal.** T3 / T2 · Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐ 2026-10-17: no trim needed - each axis stretched so whole cells tile the domain (`SizingField::scale`, unit cube byte-identical, p1 -6 % tets); S11 writes `<stem>.vtu`/`_contract.vtu`/`.inp` and `mesh` exits 0; `[V10]` PASS on all 26 cases; open: unmapped-key fixture, A-12 domain-plane sweep
+
+### M-6.3
+
+**Subtask cell.** `[V11]` compare mode
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ● 2026-10-17: `mesh-verify --compare A B [--mode strict|topology]`, negative tests
+
+### M-6.4
+
+**Subtask cell.** Validation on exported meshes (GT-1..4, GT-6) **2026-10-19: FEM smoke on every exported INP (zs10): 29 of 29 PASS** - all 26 matrix cases and the 3 reference cases, up to 3.1 M C3D4 (a9, p1): 0 non-positive Jacobians, mesh volume = box volume, stiffness symmetric to 1e-14 relative, CG converges (SPD), linear patch test reproduced to 1e-9..1e-11 relative, 0 free faces off the box, 0 faces on 3+ tets. `full.sh` now runs it on every matrix. Open: GT-1..GT-3/GT-6 (synthetic suite twice, reference compat diffs, visual acceptance).
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — cross-sections and reference side-by-sides
+
+**Status cell.** ◐ 2026-10-17: `fem_smoke.py` (positive Jacobians, SPD, P1 patch test) passes on a2; the matrix run and GT-1..4/6 open
+
+### M-6.5
+
+**Subtask cell.** Performance envelope (GT-5). **2026-10-18, sequential re-time on an idle machine: zj1 a3 19.1 -> 30.7 s, a4 80.8 -> 157.5 s against z24.** S8 doubled (a4 66 -> 122 s with 0 escalations) and S9 adds 5 s / 21 s. Bisected over z25..z30: the merge (z28) doubled S8 - the face-trace pass visits every lattice face (~2.6 M on a4) and scanned the whole surface each time, and `Vec<Vec3>` polygons made that scan slower than fixed triangles. Fixed by a per-component bucket grid (`PointClassifier::polygons_near`, `cut::polygon_query_box`) and allocation-free rejects in `trace_on_face`/`clip_to_halfspaces`: byte-identical, **a4 S8 28 s (z24 66), total 63.6 s (z24 80.8); a3 S8 12 s, total 19.5 s (z24 19.1)**. S9's whole-mesh scans and face census parallel (`bad_tets`, sorted pairs): a4 S9 26 -> 16 s under load, byte-identical on 7 cases. Full matrix zp2 (face index): 116 delivered/contract VTUs byte-identical to zj1, 738 tests, matrix wall 4,485 -> 2,548 s (p1 1,825 -> 533, a9 1,385 -> 963, a4 163 -> 82). Open: S9 moves are serial; rebuild 3.3 s on a4. **2026-10-19: the table exists (`perf_envelope.py`, per case: tets, stage time, slowest stages, peak RSS, B/tet against B.4 and M-1.3).** Time: a3 15.5 s, a4 46.9 s, a8 70.6 s against the M-1.3 budgets 16.6 / 83.8 / 125.1 s - within (matrix run, 3 jobs). **Memory is over B.4's envelope by ~4x: 1,200-2,100 B/tet peak against ~300** (B.4: 1.5 GB of mesh state at 20 M tets), every case; the peak grows mostly in S7 (+500 MB on a9) and S8 (+2 GB on a9). First cuts (zs11, byte-identical): S8's per-face chord buffer made sparse (it was mine, zs1: +400 MB on a9), the face-scan's duplicate face set removed, edge-node map only for edges a cut node splits, `CellResult` inline storage 8 -> 2 tets, the print-only S8 censuses run under `RUSTMSPT_PLC_DIAG` only (~400 MB, and a4's S8 23 -> 15 s in production), the s11 snapshot written without cloning the document: a4 S8 peak 1,779 -> 1,206 MB without the diagnostic variable. Open: S7's +500 MB, S9 (+150 MB on a4: document and Mesh held together), the §7.4 attempt transient.
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ◐
+
+### M-6.8
+
+**Subtask cell.** **Throughput (owner 2026-10-18: multi-core, GPU and memory/algorithm work move up the schedule, because slow tests waste time).** Measured on matrix zw2 (gated, 27 cases, 2,193 s of stage time): **S8 70.9 %**, S9 8.7 %, S6 7.0 %, S11 3.1 %, the rest under 3 % each; **a9 alone is 40 % of the matrix** (S8 667 s of 880), p1 23 % (S8 353 of 494). Order: (1) `[S8-TIME]` sub-phase timers and CPU-utilisation on a9/p1 to find the serial part of S8 (the escalated-cell assembly loop is sequential by design for `face_steiner` interning; per-cell PLC work can be computed in parallel and interned in a serial pass in index order, R-P2); (2) the same for S6 (classification queries) and S9's remaining serial moves (independent-set batches); (3) peak RSS per stage, then memory-bound structures on the 3 M-tet cases; (4) a tiered test loop: a fast subset (<5 min) for iteration, the full matrix + reference + determinism only before a commit; (5) GPU (M-7) only where a profile shows a data-parallel hot spot that survives (1)-(3) - S6 point location and verifier distance queries are the candidates, behind certified f32 filters with exact CPU fallback. Acceptance: matrix wall time halved from 2,548 s with every output byte-identical, 1 vs 8 threads byte-identical. **Step 1 done (zs1, 2026-10-18):** `[S8-TIME]` laps + a 1 Hz CPU sample (perf is unavailable, paranoid 3) found four costs, each removed with output identical to zw2 (52 VTUs, ConfigHash aside; 738 tests; reference unchanged; a8/a9/p1 byte-identical at 1/8 threads): the pierce map walked the lattice once per locked curve (`curve_pierce_points_grouped`, a8 68 s -> 0.15 s); the T-junction repair rebuilt a face set and matched every face against every hanging node serially per round (parallel incidences, a8 7.9 -> 2.2 s); §7.5 region labels of §7.4-meshed cells now precomputed in parallel (`region_records`, a8 assembly 16 -> 5.8 s); the print-only P3-by-path census scanned every input triangle per corner (`TriIndex::nearest`, a9 66 -> ~2 s); plus the face scan traced in parallel with the probe env read hoisted. **Matrix stage time 2,193 -> 1,391 s (-37 %), S8 1,555 -> 629 s (-60 %); a9 880 -> 456 s, p1 494 -> 279, a8 150 -> 86.** Now: S8 629, S9 218, S6 196 (rerun per K1 pass), S11 76, S7 67. Next: S6 cross-pass reuse, S9's serial moves, S8's parallel phases (per-cell 32 s, §7.4 attempt 42 s on a9). **S6 reuse (zs2):** the S6 classifier is built once for every K1 pass, the cut's restricted/merged classifier once (rebuilt only if `active_face` changes), and per-vertex parity answers are memoised by exact coordinates across passes (`classify_lattice_memo`; counts kept so the statistics match): S6 196 -> 64 s, matrix stage time 1,391 -> 1,173 s (from 2,193), output identical to zs1, 738 tests, a8/a3 byte-identical at 1/8 threads. **S2 overlay index (zs3):** `build_overlay_constraints` scanned the whole intersection registry per curve segment and `atomic_edge_nodes` per (relation, edge); both now read indexes built once in registry order (vertices per owning triangle, (node, alias) per source edge): a9 overlay 17 s -> 0.07 s, matrix S2 49 s -> ~2 s, output identical to zs2, 738 tests, a3/a9 byte-identical at 1/8 threads. Matrix stage time now ~1,190 s (from 2,193; load noise ~2 %): S8 626, S9 204, S6 75, S7 71, S11 66, snapshot-s08 53. Open: VTU writes ~40 MB/s (`io/vtu.rs` is shared with `main` - change it there first; another session is committing on `main`), S9's serial moves, S8's parallel phases (a9 per-cell 32 s, §7.4 attempt 42 s). **S9 quality cache (zs4):** per-move timers showed a8's S9 (10.2 s) spending only 3.9 s in moves and the rest in three whole-mesh bad-tet scans per pass; each tet slot now caches its AR and gate result and every write to its nodes or to a node's position marks it stale (`Mesh::bad_list`), so a scan re-evaluates only what moved: a8 S9 10.2 -> 6.5 s, matrix S9 204 -> 151 s, output identical to zs3, 738 tests, a8/p1 byte-identical at 1/8 threads. **Matrix stage time 2,193 -> 1,176 s (-46 %).** Remaining by stage: S8 636, S9 151, S6 77, S7 76, S11 75, snapshot-s08 58. **VTU writer (main `e5ab4ec`, merged `6d28654`):** the delivered/snapshot files are ascii and `save_vtu` formatted every value serially (0.7 s of ~1 s per 90 MB file); ascii arrays are now formatted in parallel 16,384-value chunks joined in order, arrays borrowed instead of cloned, appended payloads streamed - bytes identical (cmp on a8's 4 files). zs5 (merge): output identical to zs4, 746 tests, a8 1/8 identical; S11 75 -> 47 s, snapshot-s08 58 -> 41 s. Matrix stage time ~1,200 s against 2,193 (3 concurrent jobs make single runs +-5 %). Next: S8's parallel phases (a9 per-cell 32 s, §7.4 attempt 42 s at ~6 of 8 cores), `cut_to_doc` (a8 1.5 s serial), S7 per K1 pass. **S6 winding path (2026-10-19):** a8/a9/p1 classify their self-intersecting solids by generalized winding number, a sum over every triangle per vertex (a9 ~10 s of S6). Replacing it by the signed ray-crossing count for closed solids made a9's S6 10.9 -> 1.0 s byte-identical but **broke a8** (on-surface 0.99999 -> 0.235): its struts are clipped by the box and S6's triangles carry no caps, so the surface is not geometrically closed (GWN 0.0001..0.36 where the signed count says +-1) - refuted, reverted. Kept: the projection grid's cap 128 -> 512 cells per axis (a superset filter, identical by construction; a9 S6 first pass 13.4 -> 10.0 s).
+
+**Tier / models / multimodal.** T1 · - · no
+
+**Status cell.** ◐ **2026-11-05:** gap/LFS refinement removed - matrix mesh time 1,148 -> 641 s (a9 338 -> 173 s, p1 243 -> 104 s); the runner's S8 census is opt-in (`--diag`, a quarter of S8 on a8). Self-intersecting inside tests measured at 264 us/call (a9 ~1 M calls); a winding-number tree and per-shell parity both refuted (supplement LS-7).
+
+### M-6.6
+
+**Subtask cell.** `output.interface: welded \| split` — the user's interface export (D-4), `split` as node-star sectoring (MG-14)
+
+**Tier / models / multimodal.** T3 / T2 · Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — Feature Edges of the split export
+
+**Status cell.** ◐ 2026-10-17: `output.interface: welded | split` + `split_components`; node-star sectoring, `**SPLIT` map lines + `_split_map.csv`, `[V10]` traces copies through the map (negative test); a6a/a3 split INPs: free faces off the box = 2 x cut faces, no triple faces; open: crack-front and three-way-junction fixtures, a solver run
+
+### M-6.7
+
+**Subtask cell.** `output.interface: cohesive` — sub-`t_sheet` gaps as a cohesive layer on both walls (D-8, §12.1); `SheetPairOffset`/`SheetThickness` retained at S8b
+
+**Tier / models / multimodal.** T3 / T2 · Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium · **yes** — cross-section through the gap
+
+**Status cell.** ○
+
+### M-7
+
+**Subtask cell.** Certificate G1 repaired (MG-09), then GK-1, GK-2, GK-3, GG-1 as B.10 **2026-10-19: the precondition (MG-09) is met.** Numerics §6.1 rev 1.4 adds the f64->f32 conversion term to G1 (`C` = Σ over the permanent's products of Π(m+e) - Π m, e = u32(|p|+|d|)); `predicates::orient3d_f32_certified` is the CPU reference of the f32 kernel: MG-09 is uncertain under it, 200,000 near-coplanar configurations certify no wrong sign of the original f64 points, generic ones certify at >= 95 %. Next: GK-1 (the S6 parity kernel proposing, CPU deciding the uncertain ones) against this reference. **GK-1 CPU reference (2026-10-19):** `classify::parity_f32_certified` is S6's parity as the kernel evaluates it (f32 operands with explicit error bounds, a shorter far ray, any uncertain test -> CPU); on a faceted sphere it never disagrees with `parity_along` and certifies >= 95 % of points off the surface. Next: the WGSL shader and host pipeline held to it (llvmpipe here - correctness only). **GK-1 for S6 landed (2026-10-19):** `shaders/s6_parity.wgsl` + `GpuParityPipeline` behind `ParityAccelerator` (`--features gpu`, the shared acceleration policy, >= 100,000 nodes under `auto`). The host supplies each point's bucket in f64; every orient3d is certified under G1 rev 1.4; uncertain vertices go to the CPU - so the mesh is byte-identical (checked on a4 and a9). **This host has a real GPU** (Intel Iris Plus 655, Vulkan; the user is not in `render`, but wgpu reaches it): after the endpoint-free rewrite (line tests reach·det[p - y, dir, x - y], far plane side det[dir, b - a, c - a]): a4 99.96 % of first rays certified, a9 99.6 %; S6 parity on a9 13.4 -> 10.2 s - the kernel is bound by a9's large buckets, and GK-1's indicative 5x is not reached on this integrated GPU. **GK-3 cross-device check (2026-11-06):** `check_determinism.py --accel cpu|gpu --threads N`; a GPU-build matrix meshed with `RUSTMSPT_ACCELERATION=gpu` against a CPU re-run at 8 workers: a4 and a9 delivered volume, contract document and INP byte-identical (Iris Plus 655 / Vulkan, a4 549,044 of 549,250 first rays certified on the device, the rest decided on the CPU). **GK-3 gate in `cargo test` (2026-11-06):** `meshgen_config_tests::two_workers_and_many_mesh_identically` meshes a3 (cube and sphere crossing, so §7.4 and the facet-split fan are on the path) at `cpu_max: 2` and at every worker and requires `[V11]` strict compare to pass on the contract documents (ConfigHash excluded, it covers `cpu_max`); ~20 s in release. **Fast-mode contract test (2026-11-06):** `mesh_verify_tests::v11_picks_its_comparison_from_the_run_s_determinism_mode` - with no mode given, `[V11]` reads `DeterminismMode`: a fast run may differ in a coordinate's last bit (PASS), a strict run may not (FAIL), and neither may rewire a cell (FAIL). In the pipeline, fast mode only stamps the metadata; no stage computes differently under it yet. GK-3 is done for what the pipeline has. **GG-1 measurement on this host (2026-11-06, Iris Plus 655 / Vulkan, `--features gpu`, `RUSTMSPT_ACCELERATION=gpu` vs `cpu`, same binary, meshes byte-identical):** S6 per K1 pass - a4 0.50/0.31 s GPU against 0.29/0.25 s CPU; a9 0.15-0.24 s against 0.05-0.26 s; p1 0.28-0.33 s against 0.15-0.17 s. The GPU is slower everywhere: since the signed ray count (LS-7) S6 costs tenths of a second on the CPU, and device setup and transfer dominate. Consequence: under `auto` a GPU build selects the kernel above 100,000 nodes and would be slower on this machine - the threshold must come from a measurement on the target device (a discrete GPU), not be assumed; the default build has no `gpu` feature, so nothing ships slower today. GK-2 (`mg_quality` for S9's bad list) is deferred on the same evidence: the CPU scan it would replace is milliseconds. Open: GK-2, GG-1 on a discrete GPU, S2/S3 rays (`mg_broadphase`).
+
+**Tier / models / multimodal.** T3 / T2 · Kimi K3 Max / GPT 5.6 Sol Xhigh; GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐
+
+### M-8.1
+
+**Subtask cell.** English docs incl. the S8 algorithm page and `AGENTS.md` **2026-10-19:** the S8 algorithm page exists (`docs/{en-us,zh-cn}/algorithms/meshgen-cut.md`: the surface S8 sees, the nodes it adds, faces triangulated once as a function of the face, the three cell paths, side and label rules, declarations, repairs, determinism, every diagnostic variable), linked from both READMEs and AGENTS.md; the stale statements this row lists are corrected in both languages (`gap_cells` default 4 at all sites, the `[V9]` catalog row, the G6-6 table re-measured on the checkerboard, the S8 design statement qualified by P3). Open: the AGENTS.md meshgen section rewrite (cite the plan and specs rather than restate them).
+
+**Tier / models / multimodal.** T2 · GLM 5.2 Max / GPT 5.6 Sol Medium · no
+
+**Status cell.** ◐
+
+### M-8.2
+
+**Subtask cell.** Chinese mirror **2026-10-19:** the S8 algorithm page and every stale-statement correction mirrored in zh-cn; every reference row added this session has its zh-cn counterpart.
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ◐
+
+### M-8.3
+
+**Subtask cell.** This document's upkeep; the review file retired
+
+**Tier / models / multimodal.** T1 · GPT 5.6 Luna Max / DeepSeek V4 Pro Max · no
+
+**Status cell.** ○
+
+### Notes under the table
+
+Status legend: ● landed and accepted, ◐ partly landed (what is open is named), ○ not started.
+Outside the rollup: **MG-15** (overlapping fan tets) fixed `b61c1fc`; `[V3]` folded faces 0 on
+all nine, both paths.
+Multimodal capability is required only for M-1.7, M-2.1, M-2.5, M-4.3, M-4.4, M-4.7, M-4.9,
+M-6.4, M-6.6 and M-6.7; every other subtask is completable from text, documentation, logs and
+source. T3 subtasks (M-0, M-1.5, M-1.6, M-1.7's spec revision, M-2.1, M-2.2, M-4.0a, M-4.3, M-4.6,
+M-4.7, M-4.9's invariance diagnosis, M-5.2–M-5.4, M-6.2's box cut, M-6.6's sectoring, M-7's
+certificate) are the semantic critical path
+and should stay with as few distinct implementers as possible; M-1.0, M-1.8, M-4.4, M-4.5, M-6.x's
+export halves and M-8.x are parallelisable against the frozen specs.

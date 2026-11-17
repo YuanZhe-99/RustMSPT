@@ -1,6 +1,6 @@
 # SPEC — Mesh generation: data contracts freeze (subtask G0-3)
 
-**Status:** frozen (rev 1.5, 2026-11-06 — plan LS-1: §5.1 profiles, `cpu_max`, `resources` limits and the `budget_exceeded` refusal; rev 1.4, schema v1, 2026-10-17 — plan M-0.2's contract half for what landed: `mesh` writes the stage-11 document at the configured path with `<stem>_contract.vtu` and an Abaqus INP (§1); `FaceTagSideElems` is the geometric `(elem⁺, elem⁻)` pair and `FaceTagOrientation` names each member's inside (§2.3, D-13 closed); `[V10]` and `[V11]` are implemented (§4); `output.interface: split` and its node map (D-28). `SchemaVersion` stays 1 — no array was added, renamed or retyped. rev 1.3.1, schema v1, 2026-09-26 — plan M-1.0 builds the verifier half of §4.2–§4.4 and §4.1's determinism clause, and adds four `[V3]` codes, `V6.undeclared_boundary`, `V12.contract`, and the delivered-file skips D-18 asked for; D-8..D-11, D-17 and D-18 are closed and D-22..D-25 record what the build found. rev 1.3, schema v1, 2026-09-23 — audited against the code at `891badc`: §4's severities and gates are stated as normative with every as-built departure recorded; §4.2 (contract validation), §4.3 (the item cap and the exit status) and §4.4 (the domain at the final stage) are new; §5's P3 row is re-stated as containment with the corner test as its necessary half; §2.5 lists the non-contract diagnostic arrays; §6 brings the fixture table to the fourteen committed files; §8 gains the audit record; §9 gains D-8..D-17. `SchemaVersion` stays 1 — no array name, type, sentinel or encoding changed. rev 1.2, schema v1; additive G2 diagnostic orientation field recorded 2026-07-28; **rev 1.2 2026-08-15: §4 gains `[V13]` and §5 the P3 rows (plan P-1.1); §1 changes which file is the deliverable (plan P-2.1 / R4)** — the contract document's schema is untouched by both, so `SchemaVersion` stays 1). Normative for `src/io/vtu.rs`,
+**Status:** frozen (rev 1.5.1, 2026-11-16 — editorial: the status line becomes a revision table, an as-built box is added, §5.1's profile names are annotated; no rule, table or constant changed. Revision history: Appendix R).  Normative for `src/io/vtu.rs`,
 `src/meshgen/verify.rs`, `src/geometry/render_scene.rs`, and every producer of a
 contract VTU.
 **Date:** 2026-07-28 (rev 1.3: 2026-09-23)
@@ -25,6 +25,19 @@ The fixture suite required by the acceptance criterion is committed at
 (§6), hand-written to this schema, all verified to load through the real GA-1 reader, pass
 structural validation, and re-emit byte-identically (§8). Writing them found two genuine
 schema/implementation mismatches before any mesher code exists (§12 D-1, D-3).
+
+> **As-built status at rev 1.5.1 (2026-11-16; the project paused on 2026-11-08 at `7a3b29d`).**
+> This box says where the code stands against this document; it is informative and is the one
+> place to update when that changes. Current project state: plan Part 0; open problems: plan §14.
+>
+> | Part | Standing |
+> |---|---|
+> | §1–§3 files, schema v1, snapshots | built; `SchemaVersion` 1. Optional additive field data written today: `CoincidenceEps`, `FidelityProfile`, `FidelityDelta`, `EffectiveSurfaceSha256`, `ReferenceSurfaceSha256`, `EffectiveWeld`, `CurveShadowedBy`, `CurveRadialPatches`, and `ResolutionLimitedPoints` — the last is written by the pipeline and **not named anywhere in this document** (to add at rev 1.6) |
+> | §4 check catalog | `[V1]`–`[V13]` all implemented. `[V7]` is non-vacuous on one case only (a11) |
+> | §5 accuracy contract | P3 is measured by `[V13]`. **Open, owner (plan D-16):** a deviation wholly inside `CoincidenceEps` is reported as WARN; whether that is a pass of P3 is not stated here. P4's gate as the owner set it (Abaqus aspect ratio ≤ 10 **and** minimum dihedral ≥ 10°, every tet) is reported by `[V4]` as counts and is **not a `[V4]` FAIL**; §5 does not carry it as a row yet |
+> | §5.1 profiles | `approximate-legacy` is, since the owner's 2026-11-07 decision, the main quality path of plan M-5 — the name is historical. `FidelityProfile` = 2 marks it; `feature_envelope` (= 1) stays experimental. Which profile M-5 is accepted against is open (plan D-17) |
+> | §5 `[V5]` volume gate | suspected defect, not verified: on a box-clipped body (a12) `volume_expected` appears not to be clipped to the domain box (reported error 20–22 % with a clean surface check; plan §14 B-4) |
+> | Pending revision | rev 1.6 = plan M-0.2 |
 
 ---
 
@@ -568,7 +581,7 @@ gate; PASS counts of two profiles are never compared.
 | Profile | Selected by | What §5's table means |
 |---|---|---|
 | `exact` (default) | `fidelity.mode: exact` | every row as written, against the effective input surface |
-| `approximate-legacy` | `fidelity.mode: approximate`, no `strategy` | S9 may move nodes on smooth parts of a surface; faces it touches stay within `tolerance_frac · D` of the input; sharp edges, curves, box planes and topology rows unchanged |
+| `approximate-legacy` *(rev 1.5.1: the main quality path of plan M-5 since 2026-11-07; `FidelityProfile` = 2, a deviation within `FidelityDelta` is `V13.within_tolerance`)* | `fidelity.mode: approximate`, no `strategy` | S9 may move nodes on smooth parts of a surface; faces it touches stay within `tolerance_frac · D` of the input; sharp edges, curves, box planes and topology rows unchanged |
 | `feature_envelope` (proposed) | `fidelity.strategy: feature_envelope` | hard rows (topology, conformity, curves, corners, contacts) unchanged; smooth patches carry a two-sided bound `δ_total = tolerance_frac · D` split as `δ_cond + δ_eff + δ_move` (numerics §6A, geometry §15A) and a per-material volume bound `volume_error_rel`. **Experimental (LS-2, 2026-11-06):** S3–S9 mesh `G_eff`, built after S2b with every collapse certified two-sided against `G_ref`; the stage-11 document carries `FidelityProfile` = 1 and `FidelityDelta` (model units), and `[V13]` reports the exact rows as INFO and gates on the two-sided certificate within that bound (UNKNOWN fails, a partly visible input facet holds it at WARN); `[V5]` gates interface distance on the same bound and does not count a cell whose centroid lies within it of the input as mis- or over-attributed. The run freezes `G_eff` as `<stem>_effective.stl` and stamps its SHA-256 (`EffectiveSurfaceSha256`) and the weld quantum (`EffectiveWeld`); `[V13]` fails when that file is not supplied (`mesh_verify.effective_surface`) or hashes differently, and certifies every boundary face within twice the quantum of it (the bound S8's coplanar facet merge allows). The reference is frozen the same way (`<stem>_reference.stl`, `ReferenceSurfaceSha256`, `mesh_verify.reference_surface`) and `G_eff` is re-certified against it within `FidelityDelta` both ways |
 
 A profile never relaxes `[V1]`/`[V3]`, `[V6]`, `[V9]` or the material labels, and the exact
@@ -800,3 +813,21 @@ Open items:
   `SchemaVersion` bump is *not* required (it is an encoding, not a schema change).
 - **`--split` companion verification** is out of scope for iteration 1: the
   primary file is the contract, companions are a convenience export.
+
+---
+
+## Appendix R. Revision history
+
+| Rev | Date | What |
+|---|---|---|
+| 1.5.1 | 2026-11-16 | editorial: revision table, as-built box, §5.1 annotated |
+| 1.5 | 2026-11-06 | §5.1 profiles, `cpu_max`, `resources`, `budget_exceeded` (plan LS-1); `CoincidenceEps` |
+| 1.4 | 2026-10-17 | stage-11 deliverable, `_contract.vtu`, INP; `FaceTagSideElems`/`FaceTagOrientation`; `[V10]`, `[V11]`; `output.interface: split` |
+| 1.3.1 | 2026-09-26 | verifier half of §4.2–§4.4 built (plan M-1.0); new `[V3]`/`[V6]`/`[V12]` codes |
+| 1.3 | 2026-09-23 | audit against `891badc`; §4.2–§4.4 new; P3 as containment |
+| 1.2 | 2026-08-15 | `[V13]`, P3 rows, the deliverable file (plan P-1.1, P-2.1) |
+| 1.0 | 2026-07-28 | frozen (G0-3), schema v1 |
+
+**The status line as it stood before rev 1.5.1 (verbatim):**
+
+> frozen (rev 1.5, 2026-11-06 — plan LS-1: §5.1 profiles, `cpu_max`, `resources` limits and the `budget_exceeded` refusal; rev 1.4, schema v1, 2026-10-17 — plan M-0.2's contract half for what landed: `mesh` writes the stage-11 document at the configured path with `<stem>_contract.vtu` and an Abaqus INP (§1); `FaceTagSideElems` is the geometric `(elem⁺, elem⁻)` pair and `FaceTagOrientation` names each member's inside (§2.3, D-13 closed); `[V10]` and `[V11]` are implemented (§4); `output.interface: split` and its node map (D-28). `SchemaVersion` stays 1 — no array was added, renamed or retyped. rev 1.3.1, schema v1, 2026-09-26 — plan M-1.0 builds the verifier half of §4.2–§4.4 and §4.1's determinism clause, and adds four `[V3]` codes, `V6.undeclared_boundary`, `V12.contract`, and the delivered-file skips D-18 asked for; D-8..D-11, D-17 and D-18 are closed and D-22..D-25 record what the build found. rev 1.3, schema v1, 2026-09-23 — audited against the code at `891badc`: §4's severities and gates are stated as normative with every as-built departure recorded; §4.2 (contract validation), §4.3 (the item cap and the exit status) and §4.4 (the domain at the final stage) are new; §5's P3 row is re-stated as containment with the corner test as its necessary half; §2.5 lists the non-contract diagnostic arrays; §6 brings the fixture table to the fourteen committed files; §8 gains the audit record; §9 gains D-8..D-17. `SchemaVersion` stays 1 — no array name, type, sentinel or encoding changed. rev 1.2, schema v1; additive G2 diagnostic orientation field recorded 2026-07-28; **rev 1.2 2026-08-15: §4 gains `[V13]` and §5 the P3 rows (plan P-1.1); §1 changes which file is the deliverable (plan P-2.1 / R4)** — the contract document's schema is untouched by both, so `SchemaVersion` stays 1)

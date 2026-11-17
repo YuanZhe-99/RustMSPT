@@ -36,10 +36,12 @@ RustMSPT (Rust Microstructure Processing Toolbox) is a standalone Rust toolkit f
 - **Returning to `main`** is `git checkout main && git merge meshgen` (in the main worktree): the mesher comes back as additions, nothing else changes. Verified by `git merge-tree` on 2026-10-16.
 - Commit and push this branch to both remotes (`origin`, `github`) as before.
 
-For the owner's low-SAMR geometry/performance work, read `PLAN_mesh_generation_low_samr.md`
-(2026-11-03) alongside the master plan. It is a proposed incremental algorithm and acceptance
-plan, largely not yet implemented: `resolution()` accepts `auto` since 2026-11-05 (background 0.05 of
-the diagonal, two levels - LS-5's first version), and the existing approximate mode acts in S9. Preserve the distinction between bounded smooth-surface error and
+For the current state of the mesher read `PLAN_mesh_generation.md` Part 0 (state, per-case tables,
+phase table, resume commands) and its §14 (open problems and proposed fixes, 2026-11-16); the project
+paused on 2026-11-08 mid-M-5. `PLAN_mesh_generation_low_samr.md` is the supplement for LS-0..LS-8 and
+the M-5 handover: its head carries the state, its appendices A/B the dated logs. LS-0..LS-5 and LS-7
+are largely built, LS-6 (= M-5, the quality gate) is not met. Each spec's head has an as-built box
+saying where the code stands against it. Preserve the distinction between bounded smooth-surface error and
 exact feature/topology obligations; do not hide refinement in a denser background or relax the
 frozen verifier before the planned contract revision. FEniCS source research is linked there.
 
