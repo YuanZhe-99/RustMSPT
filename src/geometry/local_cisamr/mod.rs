@@ -1062,14 +1062,16 @@ pub fn fill_shell_mesh(
     inner_faces: Option<&[[usize; 3]]>,
     seed: u64,
 ) -> Result<Vec<[usize; 4]>> {
-    fill_shell_mesh_ex(pts, outer_faces, inner_faces, seed, false).map(|r| r.fill_tets)
+    fill_shell_mesh_ex(pts, outer_faces, inner_faces, None, seed, false).map(|r| r.fill_tets)
 }
 
-/// Extended shell-fill that optionally returns unrecovered constraint faces instead of failing.
+/// Extended shell-fill that optionally accepts interior Steiner vertices (`extra_nodes`) and can
+/// return unrecovered constraint faces instead of failing.
 pub fn fill_shell_mesh_ex(
     pts: &[[f64; 3]],
     outer_faces: &[[usize; 3]],
     inner_faces: Option<&[[usize; 3]]>,
+    extra_nodes: Option<&[usize]>,
     seed: u64,
     allow_missing: bool,
 ) -> Result<FillShellResult> {
@@ -1101,6 +1103,17 @@ pub fn fill_shell_mesh_ex(
     let mut pt_set = HashSet::new();
     for f in &shell_list {
         pt_set.extend(f);
+    }
+    if let Some(extra) = extra_nodes {
+        for &nid in extra {
+            if nid >= pts.len() {
+                return Err(RustMsptError::InvalidConfig(format!(
+                    "fill_shell extra_node {nid} out of range (len={})",
+                    pts.len()
+                )));
+            }
+            pt_set.insert(nid);
+        }
     }
     let mut u_pts: Vec<usize> = pt_set.into_iter().collect();
     u_pts.sort_unstable();
@@ -1230,7 +1243,7 @@ pub fn fill_shell_mesh_ex(
 
     let v_fill: f64 = kept.iter().map(|&c| vols[c]).sum();
     let v_target = v_out - v_in;
-    if (v_fill - v_target).abs() > 1e-4 * v_out.max(1.0) {
+    if (v_fill - v_target).abs() > 1e-4 * v_out.max(1e-12) {
         return Err(RustMsptError::InvalidConfig(format!(
             "fill_shell_mesh volume {v_fill:.6e} != target {v_target:.6e}"
         )));
@@ -2556,6 +2569,56 @@ mod tests {
             })
             .sum();
         assert!((v_fill - (v_out - v_in)).abs() < 1e-8);
+    }
+
+    #[test]
+    fn test_fill_shell_with_extra_nodes_micron_scale() {
+        let mut pts = vec![
+            [-0.3, -0.3, -0.3], [0.3, -0.3, -0.3], [0.3, 0.3, -0.3], [-0.3, 0.3, -0.3],
+            [-0.3, -0.3, 0.3], [0.3, -0.3, 0.3], [0.3, 0.3, 0.3], [-0.3, 0.3, 0.3],
+            [-0.1, -0.1, -0.1], [0.102, -0.1, -0.1], [0.1, 0.103, -0.1], [-0.1, 0.1, -0.101],
+            [-0.1, -0.1, 0.102], [0.1, -0.101, 0.1], [0.101, 0.1, 0.101], [-0.1, 0.102, 0.1],
+        ];
+        let extra_coords = [
+            [-0.2, 0.0, 0.0], [0.2, 0.0, 0.0],
+            [0.0, -0.2, 0.0], [0.0, 0.2, 0.0],
+            [0.0, 0.0, -0.2], [0.0, 0.0, 0.2],
+        ];
+        let extra_start = pts.len();
+        pts.extend_from_slice(&extra_coords);
+        let extra: Vec<usize> = (extra_start..pts.len()).collect();
+
+        let cube_tris = |off: usize| -> Vec<[usize; 3]> {
+            vec![
+                [off + 0, off + 2, off + 1], [off + 0, off + 3, off + 2],
+                [off + 4, off + 5, off + 6], [off + 4, off + 6, off + 7],
+                [off + 0, off + 1, off + 5], [off + 0, off + 5, off + 4],
+                [off + 2, off + 3, off + 7], [off + 2, off + 7, off + 6],
+                [off + 0, off + 4, off + 7], [off + 0, off + 7, off + 3],
+                [off + 1, off + 2, off + 6], [off + 1, off + 6, off + 5],
+            ]
+        };
+        let outer = cube_tris(0);
+        let inner = cube_tris(8);
+        let res = fill_shell_mesh_ex(&pts, &outer, Some(&inner), Some(&extra), 1, true)
+            .expect("fill_shell with extra_nodes failed");
+        assert!(res.missing_faces.is_empty());
+        let (_, v_out, _) = orient_closed_surface(&pts, &outer).unwrap();
+        let (_, v_in, _) = orient_closed_surface(&pts, &inner).unwrap();
+        let mut used_extra = HashSet::new();
+        let mut v_fill = 0.0;
+        for t in &res.fill_tets {
+            let v = volume(&[pts[t[0]], pts[t[1]], pts[t[2]], pts[t[3]]]);
+            assert!(v > 0.0);
+            v_fill += v;
+            for &nid in t {
+                if extra.contains(&nid) {
+                    used_extra.insert(nid);
+                }
+            }
+        }
+        assert!((v_fill - (v_out - v_in)).abs() < 1e-6);
+        assert_eq!(used_extra.len(), extra.len());
     }
 
     #[test]

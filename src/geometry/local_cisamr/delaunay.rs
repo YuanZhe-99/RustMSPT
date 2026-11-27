@@ -103,7 +103,7 @@ fn delaunay_3d_pass(points: &[[f64; 3]], orig_points: &[[f64; 3]], seed: u64) ->
         }
     }
     let ctr = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
-    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1.0);
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-12);
     let r = 80.0 * span;
 
     // Super-tetrahedron enclosing all points cleanly
@@ -344,7 +344,7 @@ pub fn delaunay_3d(points: &[[f64; 3]], seed: u64) -> Vec<[usize; 4]> {
             hi[k] = hi[k].max(p[k]);
         }
     }
-    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1.0);
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-12);
     for (attempt, &rel) in [1e-9_f64, 1e-8_f64, 1e-7_f64].iter().enumerate() {
         let amp = rel * span;
         let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x9E37_79B9_7F4A_7C15 ^ (attempt as u64));
@@ -542,7 +542,7 @@ fn cells_round_crossed_edges(pts: &[[f64; 3]], tets: &[[usize; 4]], alive: &[boo
         let d01 = d0[0] * d1[0] + d0[1] * d1[1] + d0[2] * d1[2];
         let d11 = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];
         let det = -d00 * d11 + d01 * d01;
-        if det.abs() < 1e-18 * (d00 * d11).max(1.0) {
+        if det.abs() < 1e-18 * (d00 * d11).max(1e-30) {
             continue;
         }
         let b0 = d0[0] * w[0] + d0[1] * w[1] + d0[2] * w[2];

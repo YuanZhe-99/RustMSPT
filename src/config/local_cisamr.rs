@@ -1,12 +1,13 @@
 use serde::Deserialize;
 
 // AI-FUNC-SUMMARY:
-// Purpose: YAML parameters for the `local-cisamr` subcommand (`mode: y_cavity` or `mode: fill_shell`).
+// Purpose: YAML parameters for the `local-cisamr` subcommand (`mode: y_cavity`, `mode: fill_shell`, or `mode: conform_layer`).
 // Notes: Arrays are little-endian .npy files.
 //   In `y_cavity` mode: reads `points` (n,3 f64), `tets` (m,4 int), `sheet_points` (ns,3 f64), `sheet_faces` (ms,3 int),
 //   and optional `curve_points` / `curve_segments`; writes `sub_points.npy`, `sub_tets.npy`, `block_cells.npy`,
 //   `stitch_fixed.npy`, `stitch_global.npy`, `outer_kept_cells.npy`, and `report.json` into `output_dir`.
-//   In `fill_shell` mode: reads `points` (n,3 f64), `outer_faces` (k,3 int), and optional `inner_faces` (l,3 int);
+//   In `fill_shell` mode: reads `points` (n,3 f64), `outer_faces` (k,3 int), optional `inner_faces` (l,3 int),
+//   and optional `extra_nodes` (1D int Steiner indices into `points`);
 //   writes `fill_tets.npy` and `report.json` into `output_dir`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LocalCisamrParams {
@@ -28,6 +29,8 @@ pub struct LocalCisamrParams {
     pub outer_faces: Option<String>,
     #[serde(default)]
     pub inner_faces: Option<String>,
+    #[serde(default)]
+    pub extra_nodes: Option<String>,
     #[serde(default)]
     pub cut_faces: Option<String>,
     #[serde(default)]

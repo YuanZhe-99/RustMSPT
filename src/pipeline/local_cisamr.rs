@@ -144,9 +144,26 @@ impl Pipeline for LocalCisamrPipeline {
                     Some(p) => Some(u3_from_flat(&read_npy(Path::new(p))?.to_index()?)),
                     None => None,
                 };
+                let extra: Option<Vec<usize>> = match &c.extra_nodes {
+                    Some(p) => Some(
+                        read_npy(Path::new(p))?
+                            .to_index()?
+                            .into_iter()
+                            .map(|v| v as usize)
+                            .collect(),
+                    ),
+                    None => None,
+                };
                 let t_work = Instant::now();
                 let (res, workers) = run_in_cpu_pool("local-cisamr", c.cpu_max, || {
-                    let r = fill_shell_mesh_ex(&pts, &outer_f, inner_f.as_deref(), c.seed, c.allow_missing)?;
+                    let r = fill_shell_mesh_ex(
+                        &pts,
+                        &outer_f,
+                        inner_f.as_deref(),
+                        extra.as_deref(),
+                        c.seed,
+                        c.allow_missing,
+                    )?;
                     Ok((r, rayon::current_num_threads()))
                 })?;
                 let work_s = t_work.elapsed().as_secs_f64();
@@ -168,6 +185,7 @@ impl Pipeline for LocalCisamrPipeline {
                     "fill_cells": res.fill_tets.len(),
                     "recovered": res.recovered,
                     "missing": res.missing_faces.len(),
+                    "extra_nodes": extra.as_ref().map_or(0, Vec::len),
                     "workers": workers,
                     "wall_time_s": work_s,
                 });
