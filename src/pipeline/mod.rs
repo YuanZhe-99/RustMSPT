@@ -1,5 +1,6 @@
 pub mod crop;
 pub mod forge;
+pub mod local_cisamr;
 pub mod measure;
 pub mod mesh_render;
 pub mod optimize;

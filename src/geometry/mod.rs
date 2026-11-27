@@ -2,6 +2,7 @@ pub mod bbox;
 pub mod closest;
 pub mod collision;
 pub mod forging;
+pub mod local_cisamr;
 pub mod mesh_ops;
 pub mod mesh_query;
 pub mod metrics;

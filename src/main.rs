@@ -2,11 +2,12 @@ use clap::{Parser, Subcommand};
 use rustmspt::config::{
     load_pack_document, load_yaml, CropConfig, ForgingConfig,
     MeasurementConfig, MeshRenderConfig, OptimizationConfig,
-    ClosestConfig, PackDocument, RenderConfig, ScaleConfig, SplitFilterConfig, StateMapConfig, TetRepairConfig,
+    ClosestConfig, LocalCisamrConfig, PackDocument, RenderConfig, ScaleConfig, SplitFilterConfig, StateMapConfig, TetRepairConfig,
 };
 use rustmspt::pipeline::closest::ClosestPipeline;
 use rustmspt::pipeline::crop::CropPipeline;
 use rustmspt::pipeline::forge::ForgePipeline;
+use rustmspt::pipeline::local_cisamr::LocalCisamrPipeline;
 use rustmspt::pipeline::measure::MeasurePipeline;
 use rustmspt::pipeline::mesh_render::MeshRenderPipeline;
 use rustmspt::pipeline::optimize::OptimizePipeline;
@@ -114,6 +115,14 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
         /// Replace `tet_repair.output_dir`.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Local CISAMR cavity carving, BCC core snapping, and constrained Delaunay transition fill.
+    LocalCisamr {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Replace `local_cisamr.output_dir`.
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -382,6 +391,14 @@ fn run_cli() -> anyhow::Result<()> {
                 conf.tet_repair.output_dir = output.to_string_lossy().to_string();
             }
             TetRepairPipeline { config: conf }.run()?;
+        }
+        Commands::LocalCisamr { config, output } => {
+            let path = pick_config_path(config, "local_cisamr_config.yaml");
+            let mut conf: LocalCisamrConfig = load_yaml(&path)?;
+            if let Some(output) = output {
+                conf.local_cisamr.output_dir = output.to_string_lossy().to_string();
+            }
+            LocalCisamrPipeline { config: conf }.run()?;
         }
         Commands::Scale {
             config,
