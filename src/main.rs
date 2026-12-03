@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
 use rustmspt::config::{
-    load_pack_document, load_yaml, CropConfig, ForgingConfig,
-    MeasurementConfig, MeshRenderConfig, OptimizationConfig,
-    ClosestConfig, LocalCisamrConfig, PackDocument, RenderConfig, ScaleConfig, SplitFilterConfig, StateMapConfig, TetRepairConfig,
+    load_pack_document, load_yaml, ClosestConfig, CropConfig, ForgingConfig, LocalCisamrConfig,
+    MeasurementConfig, MeshGenConfig, MeshRenderConfig, MeshVerifyConfig, OptimizationConfig,
+    PackDocument, RenderConfig, ScaleConfig, SplitFilterConfig, StateMapConfig, TetRepairConfig,
 };
 use rustmspt::pipeline::closest::ClosestPipeline;
 use rustmspt::pipeline::crop::CropPipeline;
@@ -10,6 +10,8 @@ use rustmspt::pipeline::forge::ForgePipeline;
 use rustmspt::pipeline::local_cisamr::LocalCisamrPipeline;
 use rustmspt::pipeline::measure::MeasurePipeline;
 use rustmspt::pipeline::mesh_render::MeshRenderPipeline;
+use rustmspt::pipeline::mesh_verify::MeshVerifyPipeline;
+use rustmspt::pipeline::meshgen::MeshGenPipeline;
 use rustmspt::pipeline::optimize::OptimizePipeline;
 use rustmspt::pipeline::pack::PackPipeline;
 use rustmspt::pipeline::placement::PlacementPipeline;
@@ -94,6 +96,17 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Generate a tetrahedral volume mesh from input STL surfaces (S0/S1/G2-1..G2-5; S3-S11 pending).
+    Mesh {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Replace `meshgen.inputs` with a single STL.
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// Replace `meshgen.output.vtu`.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Locate a remesh's sampling points in the last frame's tetrahedral mesh (state mapping).
     StateMap {
         #[arg(long)]
@@ -101,6 +114,28 @@ enum Commands {
         /// Replace `state_map.output_dir`.
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Verify a contract or external tetrahedral VTU against the check catalog.
+    MeshVerify {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// Human-readable report destination (also printed to stdout).
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// JSON report destination (SPEC_meshgen_contracts §4.1).
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Write a copy of the mesh carrying the quality arrays and `verify_flags`.
+        #[arg(long)]
+        annotate: Option<PathBuf>,
+        /// [V11] compare mode: compare two meshes instead of verifying one (plan M-6.3).
+        #[arg(long, num_args = 2, value_names = ["A", "B"])]
+        compare: Option<Vec<PathBuf>>,
+        /// `strict` (bit-identical) or `topology`; defaults to the second file's `DeterminismMode`.
+        #[arg(long)]
+        mode: Option<String>,
     },
     /// The nearest point on a set of triangles or segments for every query point.
     Closest {
@@ -368,6 +403,26 @@ fn run_cli() -> anyhow::Result<()> {
             }
             MeshRenderPipeline { config: conf }.run()?;
         }
+        Commands::Mesh {
+            config,
+            input,
+            output,
+        } => {
+            let path = pick_config_path(config, "meshgen_config.yaml");
+            let mut conf: MeshGenConfig = load_yaml(&path)?;
+            if let Some(input) = input {
+                conf.meshgen.inputs = vec![rustmspt::config::meshgen::MeshGenInput {
+                    stl: input.to_string_lossy().to_string(),
+                    priority: None,
+                    kind: rustmspt::config::meshgen::InputKind::default(),
+                    max_level: None,
+                }];
+            }
+            if let Some(output) = output {
+                conf.meshgen.output.vtu = output.to_string_lossy().to_string();
+            }
+            MeshGenPipeline { config: conf }.run()?;
+        }
         Commands::StateMap { config, output } => {
             let path = pick_config_path(config, "state_map_config.yaml");
             let mut conf: StateMapConfig = load_yaml(&path)?;
@@ -375,6 +430,41 @@ fn run_cli() -> anyhow::Result<()> {
                 conf.state_map.output_dir = output.to_string_lossy().to_string();
             }
             StateMapPipeline { config: conf }.run()?;
+        }
+        Commands::MeshVerify {
+            config,
+            input,
+            report,
+            json,
+            annotate,
+            compare,
+            mode,
+        } => {
+            if let Some(pair) = compare {
+                rustmspt::pipeline::mesh_verify::compare_files(
+                    &pair[0],
+                    &pair[1],
+                    mode.as_deref(),
+                    report.as_deref(),
+                    json.as_deref(),
+                )?;
+                return Ok(());
+            }
+            let path = pick_config_path(config, "mesh_verify_config.yaml");
+            let mut conf: MeshVerifyConfig = load_yaml(&path)?;
+            if let Some(input) = input {
+                conf.mesh_verify.input = input.to_string_lossy().to_string();
+            }
+            if let Some(report) = report {
+                conf.mesh_verify.report = Some(report.to_string_lossy().to_string());
+            }
+            if let Some(json) = json {
+                conf.mesh_verify.json = Some(json.to_string_lossy().to_string());
+            }
+            if let Some(annotate) = annotate {
+                conf.mesh_verify.annotate = Some(annotate.to_string_lossy().to_string());
+            }
+            MeshVerifyPipeline { config: conf }.run()?;
         }
         Commands::Closest { config, output } => {
             let path = pick_config_path(config, "closest_config.yaml");

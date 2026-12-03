@@ -29,6 +29,8 @@ RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具�
 | [pipeline-packing.md](reference/pipeline-packing.md) | `pipeline/{pack,pack_targets}.rs` |
 | [mesh-render-and-vtu.md](reference/mesh-render-and-vtu.md) | `io/vtu.rs`、`geometry/render_scene.rs`、`geometry/scene_render.rs`、`pipeline/mesh_render.rs`、`config/mesh_render.rs` |
 | [pipeline-state-map.md](reference/pipeline-state-map.md) | `transfer/{npy,locate}.rs`、`gpu/tet_candidates.rs`、`pipeline/state_map.rs`、`config/state_map.rs` |
+| [mesh-verify.md](reference/mesh-verify.md) | `meshgen/{predicates,verify}.rs`、`pipeline/mesh_verify.rs`、`config/mesh_verify.rs` |
+| [meshgen.md](reference/meshgen.md) | `config/meshgen.rs`、`pipeline/meshgen.rs`、`meshgen/{surface,features,predicates,arrange,topo,gapfield,sizing,lattice,snapshot}.rs` - S0/S1/G2/G3/G4 |
 | [pipeline-closest.md](reference/pipeline-closest.md) | `geometry/closest.rs`、`gpu/closest_candidates.rs`、`pipeline/closest.rs`、`config/closest.rs` |
 | [pipeline-tet-repair.md](reference/pipeline-tet-repair.md) | `geometry/tet_repair.rs`、`pipeline/tet_repair.rs`、`config/tet_repair.rs` |
 | [geometry-tet-local.md](reference/geometry-tet-local.md) | `geometry/tet_local/{mod,cleanup,patch}.rs`（`tet-repair` 的 `mode: local`） |
@@ -51,6 +53,7 @@ RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具�
 | [state-map-location.md](algorithms/state-map-location.md) | 在旧网格中定位重网格化采样点：规则、BVH、rayon，以及为什么 GPU 只提出候选 |
 | [closest-point.md](algorithms/closest-point.md) | 三角形或线段上的最近点：并列规则、BVH，以及为什么 GPU 种子不会改变答案 |
 | [tet-repair.md](algorithms/tet-repair.md) | 用翻转和移动节点修复翻转和形状差的单元，以及与 simHelper Python 版的不同 |
+| [meshgen-cut.md](algorithms/meshgen-cut.md) | 网格生成的切割（S8）：面的三角剖分是面的函数且只做一次、单元的三条路径（§6 表、§7.4 局部 PLC、面片切分扇）、侧与标签规则、声明、确定性 |
 | [stl-rendering.md](algorithms/stl-rendering.md) | 共享相机取景、CPU 光线投射与 GPU 离屏光栅化 |
 
 ## 示例（各流水线走查）
@@ -73,6 +76,7 @@ RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具�
 | [render.md](examples/render.md) | `render` |
 | [mesh-render.md](examples/mesh-render.md) | `mesh-render`（VTU 体网格渲染器） |
 | [state-map.md](examples/state-map.md) | `state-map`（为状态映射定位采样点） |
+| [mesh.md](examples/mesh.md) | `mesh`（四面体网格生成，S0/S1/G2-1..G2-3） |
 | [closest.md](examples/closest.md) | `closest`（曲面或线上的最近点） |
 | [tet-repair.md](examples/tet-repair.md) | `tet-repair`（修复翻转和形状差的单元） |
 
