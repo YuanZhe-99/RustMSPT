@@ -11,12 +11,12 @@ detection stage (`src/meshgen/features.rs`), exact/staged constructions
 segmentation (`src/meshgen/gapfield.rs`), and the S3<->S4 coupling driver
 (`src/meshgen/sizing.rs`).
 
-The authoritative design is [`PLAN_mesh_generation.md`](../../../PLAN_mesh_generation.md)
+The authoritative design is [`PLAN_mesh_generation.md`](../../../plan/PLAN_mesh_generation.md)
 §6.3 (config sketch) and §10.1-10.3 (S0/S1/S2 algorithms). The schema of record
 for the *output* contract lives in
-[`SPEC_meshgen_contracts.md`](../../../SPEC_meshgen_contracts.md); the numerics
+[`SPEC_meshgen_contracts.md`](../../specs/SPEC_meshgen_contracts.md); the numerics
 ordering enforced by `validate()` lives in
-[`SPEC_meshgen_numerics.md`](../../../SPEC_meshgen_numerics.md).
+[`SPEC_meshgen_numerics.md`](../../specs/SPEC_meshgen_numerics.md).
 
 ## What runs today
 

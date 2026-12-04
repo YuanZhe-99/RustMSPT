@@ -2,7 +2,7 @@
 
 `mesh` 子命令（`PLAN_mesh_generation.md` 阶段 G1-1 至 G3-3）的配置 + CLI + 流水线参考：YAML 配置块（`src/config/meshgen.rs`）、流水线包装（`src/pipeline/meshgen.rs`）、S0 调理阶段（`src/meshgen/surface.rs`）、S1 特征检测阶段（`src/meshgen/features.rs`）、精确/分级构造（`src/meshgen/predicates.rs`）、注册表驱动的核心精化/共面覆盖（`src/meshgen/arrange.rs`）、裁剪后拓扑重建（`src/meshgen/topo.rs`）、S3 分离场与薄区域分割（`src/meshgen/gapfield.rs`）以及 S3<->S4 耦合驱动（`src/meshgen/sizing.rs`）。
 
-权威设计见 [`PLAN_mesh_generation.md`](../../../PLAN_mesh_generation.md) §6.3（配置草图）与 §10.1-10.5（S0/S1/S2/S3 算法）。*输出*契约的规范记录位于 [`SPEC_meshgen_contracts.md`](../../../SPEC_meshgen_contracts.md)；`validate()` 强制的数值排序见 [`SPEC_meshgen_numerics.md`](../../../SPEC_meshgen_numerics.md)。
+权威设计见 [`PLAN_mesh_generation.md`](../../../plan/PLAN_mesh_generation.md) §6.3（配置草图）与 §10.1-10.5（S0/S1/S2/S3 算法）。*输出*契约的规范记录位于 [`SPEC_meshgen_contracts.md`](../../specs/SPEC_meshgen_contracts.md)；`validate()` 强制的数值排序见 [`SPEC_meshgen_numerics.md`](../../specs/SPEC_meshgen_numerics.md)。
 
 ## 当前可运行内容
 

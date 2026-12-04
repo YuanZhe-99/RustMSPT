@@ -1,11 +1,18 @@
 # Rust build artifacts
 /target/
 
+# Local environment notes
+/ENV.md
+
 # Runtime outputs
 /data/output/
 
-# Plan files
+# Local private plan scratch
 PLAN.md
+
+# Python caches
+__pycache__/
+*.pyc
 
 # Temporary/editor files
 *.swp

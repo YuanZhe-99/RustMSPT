@@ -6,7 +6,7 @@ element-quality primitives (`src/meshgen/predicates.rs`), the check catalog
 (`src/meshgen/verify.rs`), and the `mesh-verify` subcommand
 (`src/pipeline/mesh_verify.rs`, `src/config/mesh_verify.rs`).
 
-The authoritative contract is [`SPEC_meshgen_contracts.md`](../../../SPEC_meshgen_contracts.md)
+The authoritative contract is [`SPEC_meshgen_contracts.md`](../../specs/SPEC_meshgen_contracts.md)
 §4 (catalog, severities, gates) and §4.1 (JSON schema). Check codes and the JSON
 shape are frozen: tests assert on them.
 
@@ -228,9 +228,9 @@ uv run data/fixtures/vtu/generate_fixtures.py data/fixtures/vtu
 
 ## Related documents
 
-- [`SPEC_meshgen_contracts.md`](../../../SPEC_meshgen_contracts.md) — the frozen catalog, JSON schema, accuracy table, fixture manifest.
-- [`SPEC_meshgen_numerics.md`](../../../SPEC_meshgen_numerics.md) — predicate inventory and the arithmetic rules `predicates.rs` implements.
-- [`SPEC_meshgen_geometry.md`](../../../SPEC_meshgen_geometry.md) — the orientation convention and the lattice templates the reference fixture is built from.
+- [`SPEC_meshgen_contracts.md`](../../specs/SPEC_meshgen_contracts.md) — the frozen catalog, JSON schema, accuracy table, fixture manifest.
+- [`SPEC_meshgen_numerics.md`](../../specs/SPEC_meshgen_numerics.md) — predicate inventory and the arithmetic rules `predicates.rs` implements.
+- [`SPEC_meshgen_geometry.md`](../../specs/SPEC_meshgen_geometry.md) — the orientation convention and the lattice templates the reference fixture is built from.
 - [mesh-render-and-vtu.md](mesh-render-and-vtu.md) — the VTU reader/writer and the renderer that consumes annotated meshes.
 
 **2026-11-07 (owner).** `[V13]` grades a finding whose deviation stays within the run's `CoincidenceEps` as `V13.within_eps` (WARN; metrics `within_eps_faces`, `within_eps_inputs`) instead of `V13.off_surface` / `V13.not_contained` / `V13.boundary_missing` (FAIL): a face by its worst corner, an uncovered input facet when every sample of it has a material-boundary face within `CoincidenceEps`. The measured shares (`on`, `contained`, `covered`) are unchanged; without `CoincidenceEps` the check stays exact. `[V4]` also reports the owner's quality targets over the whole mesh: `aspect_ratio_over_5`, `aspect_ratio_over_10`, `dihedral_below_10_deg`, `dihedral_below_5_deg` (counts only; the section's status still follows its configurable gates).

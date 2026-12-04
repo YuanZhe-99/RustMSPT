@@ -1,0 +1,24 @@
+[package]
+name = "mspt-core"
+description = "Core geometry types, error definitions, deterministic RNG, compute memory planners, and build identity for RustMSPT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[features]
+default = []
+gpu = []
+
+[dependencies]
+image = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tiff = { workspace = true }

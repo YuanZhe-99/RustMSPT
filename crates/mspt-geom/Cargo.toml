@@ -1,0 +1,23 @@
+[package]
+name = "mspt-geom"
+description = "CPU geometry, collision, S2 correlation, rendering, and tetrahedral repair kernels for RustMSPT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mspt-core = { workspace = true }
+mspt-io = { workspace = true }
+nalgebra = { workspace = true }
+parry3d-f64 = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+rayon = { workspace = true }
+rustfft = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

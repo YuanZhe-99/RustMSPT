@@ -1,0 +1,39 @@
+[package]
+name = "mspt-pipeline"
+description = "End-to-end microstructure processing pipelines for RustMSPT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+gpu = ["mspt-accel/gpu", "mspt-core/gpu"]
+
+[dependencies]
+csv = { workspace = true }
+indicatif = { workspace = true }
+mspt-accel = { workspace = true }
+mspt-config = { workspace = true }
+mspt-core = { workspace = true }
+mspt-geom = { workspace = true }
+mspt-io = { workspace = true }
+mspt-meshgen = { workspace = true }
+mspt-transfer = { workspace = true }
+nalgebra = { workspace = true }
+parry3d-f64 = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+smallvec = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

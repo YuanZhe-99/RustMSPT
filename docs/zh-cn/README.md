@@ -1,10 +1,15 @@
 # RustMSPT 文档（简体中文）
 
-RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具箱）是一个用于 STL/CT 体数据微结构处理的 Rust 工具包，提供八条流水线——`split-filter`、`pack`、`optimize`、`measure`、`forge`、`scale`、`crop`、`render`——构建在共享的几何、I/O 以及（可选 GPU 加速的）计算内核模块之上。
+RustMSPT（Rust Microstructure Processing Toolbox，Rust 微结构处理工具箱）是一个基于 MIT 开源协议的独立 Rust 工作区工具集，提供 16 个子命令——`split-filter`、`pack`、`optimize`、`measure`、`forge`、`scale`、`crop`、`render`、`mesh-render`、`mesh`、`mesh-verify`、`state-map`、`closest`、`tet-repair`、`local-cisamr` 与 `version`——构建于 `crates/` 下的分层多 Crate 架构之上。
 
-本目录在函数级别记录了代码库，从概念上解释了其核心算法，并结合真实的、实际捕获的输出逐一介绍每条流水线。它与 `src/` 中几乎每个函数上已经存在的 `// AI-FUNC-SUMMARY` 注释相辅相成，并基于同一份源材料编写——该约定及其定义的“函数阅读策略”（Function Reading Policy）参见 [AGENTS.md](../../AGENTS.md)。
+## 快速导航
 
-**快照范围：** 本文档编写时对应的工作树截至 2026-07-18，当时包含尚未提交的堆积目标粒径分布功能（`src/geometry/metrics.rs`、`src/pipeline/pack_targets.rs`、`data/input/gu2019_fig7b_pore_distribution.csv`）。若这些文件后续有修改，请按照 [AGENTS.md](../../AGENTS.md#code-conventions) 中的要求同步更新对应文档。
+- **[中文快速开始](getting-started.md)** — 编译 CPU / 便携式 `wgpu` GPU 版本与运行常用管线
+- **[中文工作区架构与不变量](architecture.md)** — 9 Crate 依赖图、IO 兼容契约、内存安全与确定性规则
+- **[中文路线图（ROADMAP）](ROADMAP.md)** — 已交付能力、非 Mesh 性能（Packing/多核/GPU）规划与 Mesh 全量问题清零计划
+- **[文档总览（双语）](../README.md)** · **[英文文档](../en-us/README.md)** · **[开发规范 (AGENTS.md)](../../AGENTS.md)** · **[术语对照表](../TRANSLATION_GUIDE.md)**
+
+本目录在函数级别记录代码库、从概念上解释核心算法，并结合真实捕获的输出介绍各条流水线，与源码中的 `// AI-FUNC-SUMMARY` 注释同步维护。
 
 ## 从这里开始
 

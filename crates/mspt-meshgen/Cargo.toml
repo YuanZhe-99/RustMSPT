@@ -1,0 +1,24 @@
+[package]
+name = "mspt-meshgen"
+description = "Conforming tetrahedral mesh generation and verification kernels for RustMSPT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mspt-config = { workspace = true }
+mspt-core = { workspace = true }
+mspt-geom = { workspace = true }
+mspt-io = { workspace = true }
+rayon = { workspace = true }
+robust = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+smallvec = { workspace = true }
+spade = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

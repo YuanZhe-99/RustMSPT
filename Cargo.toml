@@ -1,54 +1,57 @@
-[package]
-name = "rustmspt"
+[workspace]
+resolver = "2"
+members = ["crates/*", "xtask"]
+default-members = [
+    "crates/mspt-core",
+    "crates/mspt-io",
+    "crates/mspt-config",
+    "crates/mspt-transfer",
+    "crates/mspt-geom",
+    "crates/mspt-meshgen",
+    "crates/mspt-accel",
+    "crates/mspt-pipeline",
+    "crates/mspt-cli",
+]
+
+[workspace.package]
 version = "0.2.1"
 edition = "2021"
-build = "build.rs"
-description = "Rust Microstructure Processing Toolbox"
+rust-version = "1.98.1"
 license = "MIT"
+repository = "https://github.com/YuanZhe-99/RustMSPT"
 
-[lib]
-name = "rustmspt"
-path = "src/lib.rs"
-
-[[bin]]
-name = "rustmspt"
-path = "src/main.rs"
-
-[[bin]]
-name = "precision_test"
-path = "src/bin/precision_test.rs"
-
-[features]
-default = []
-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
-
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
 csv = "1.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+indicatif = "0.17"
+libc = "0.2"
+nalgebra = "0.33"
+parry3d-f64 = "0.19"
+pollster = "0.4"
 rand = { version = "0.8", features = ["small_rng"] }
 rand_chacha = "0.3"
+rayon = "1.10"
+robust = "1.2"
+rustfft = "6.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_yaml = "0.9"
 sha2 = "0.10"
-thiserror = "2"
-parry3d-f64 = "0.19"
-robust = "1.2"
 smallvec = "1.15"
 spade = "=2.15.1"
-indicatif = "0.17"
-rayon = "1.10"
-rustfft = "6.2"
-tiff = "0.10"
-nalgebra = "0.33"
-image = { version = "0.25", default-features = false, features = ["png"] }
-wgpu = { version = "24", optional = true }
-pollster = { version = "0.4", optional = true }
-bytemuck = { version = "1", features = ["derive"], optional = true }
-
-[dev-dependencies]
 tempfile = "3"
+thiserror = "2"
+tiff = "0.10"
+wgpu = "24"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+mspt-core = { path = "crates/mspt-core" }
+mspt-io = { path = "crates/mspt-io" }
+mspt-config = { path = "crates/mspt-config" }
+mspt-transfer = { path = "crates/mspt-transfer" }
+mspt-geom = { path = "crates/mspt-geom" }
+mspt-meshgen = { path = "crates/mspt-meshgen" }
+mspt-accel = { path = "crates/mspt-accel" }
+mspt-pipeline = { path = "crates/mspt-pipeline" }

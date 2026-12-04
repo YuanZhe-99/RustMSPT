@@ -1,10 +1,10 @@
 # RustMSPT Documentation (English)
 
-RustMSPT (Rust Microstructure Processing Toolbox) is a Rust toolkit for STL/CT-volume microstructure processing, providing pipelines for `split-filter`, `pack`, `optimize`, `measure`, `forge`, `scale`, `crop`, `render`, `mesh-render`, `mesh-verify`, `mesh`, `state-map`, `closest` and `tet-repair`, plus a `version` subcommand, built on shared geometry, I/O, and (optionally GPU-accelerated) compute-kernel modules.
+RustMSPT (Rust Microstructure Processing Toolbox) is an open-source (MIT) Rust workspace for STL/CT-volume microstructure processing, providing pipelines for `split-filter`, `pack`, `optimize`, `measure`, `forge`, `scale`, `crop`, `render`, `mesh-render`, `mesh-verify`, `mesh`, `state-map`, `closest`, `tet-repair`, and `local-cisamr`, plus a `version` subcommand, built on layered crates under `crates/`.
 
-This directory documents the codebase at the function level, explains its core algorithms conceptually, and walks through each pipeline with real, captured example output. It complements, and is built from the same source as, the `// AI-FUNC-SUMMARY` comments that already annotate almost every function in `src/` — see [AGENTS.md](../../AGENTS.md) for that convention and the "Function Reading Policy" it defines.
+> **Quick navigation**: [User Guide](../user/getting-started.md) · [CLI Reference](../user/cli-reference.md) · [Developer Architecture](../dev/architecture.md) · [Roadmap](../../ROADMAP.md) · [中文文档](../zh-cn/README.md)
 
-**Snapshot scope:** this documentation was written against the working tree as of 2026-07-18, which includes the then-uncommitted packing target-diameter-distribution feature (`src/geometry/metrics.rs`, `src/pipeline/pack_targets.rs`, `data/input/gu2019_fig7b_pore_distribution.csv`). If those files are later modified, keep the corresponding docs in sync per the requirement in [AGENTS.md](../../AGENTS.md#code-conventions).
+This directory documents the codebase at the function level, explains its core algorithms conceptually, and walks through each pipeline with real, captured example output. It complements, and is built from the same source as, the `// AI-FUNC-SUMMARY` comments annotating functions across `crates/*/src/` — see [AGENTS.md](../../AGENTS.md) for the contributor workflow and mandatory reading order.
 
 ## Start here
 

@@ -956,6 +956,167 @@ dependencies = [
 ]
 
 [[package]]
+name = "mspt-accel"
+version = "0.2.1"
+dependencies = [
+ "bytemuck",
+ "mspt-config",
+ "mspt-core",
+ "mspt-geom",
+ "mspt-io",
+ "mspt-meshgen",
+ "mspt-transfer",
+ "nalgebra",
+ "pollster",
+ "rand",
+ "rand_chacha",
+ "rayon",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
+name = "mspt-cli"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "csv",
+ "image",
+ "libc",
+ "mspt-accel",
+ "mspt-config",
+ "mspt-core",
+ "mspt-geom",
+ "mspt-io",
+ "mspt-meshgen",
+ "mspt-pipeline",
+ "mspt-transfer",
+ "nalgebra",
+ "parry3d-f64",
+ "rand",
+ "rand_chacha",
+ "rayon",
+ "robust",
+ "serde_json",
+ "serde_yaml",
+ "smallvec",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
+name = "mspt-config"
+version = "0.2.1"
+dependencies = [
+ "mspt-core",
+ "serde",
+ "serde_yaml",
+ "tempfile",
+]
+
+[[package]]
+name = "mspt-core"
+version = "0.2.1"
+dependencies = [
+ "image",
+ "rand",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "thiserror 2.0.18",
+ "tiff",
+]
+
+[[package]]
+name = "mspt-geom"
+version = "0.2.1"
+dependencies = [
+ "mspt-core",
+ "mspt-io",
+ "nalgebra",
+ "parry3d-f64",
+ "rand",
+ "rand_chacha",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "mspt-io"
+version = "0.2.1"
+dependencies = [
+ "image",
+ "mspt-core",
+ "rayon",
+ "sha2",
+ "tempfile",
+ "tiff",
+]
+
+[[package]]
+name = "mspt-meshgen"
+version = "0.2.1"
+dependencies = [
+ "mspt-config",
+ "mspt-core",
+ "mspt-geom",
+ "mspt-io",
+ "rayon",
+ "robust",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smallvec",
+ "spade",
+ "tempfile",
+]
+
+[[package]]
+name = "mspt-pipeline"
+version = "0.2.1"
+dependencies = [
+ "csv",
+ "indicatif",
+ "libc",
+ "mspt-accel",
+ "mspt-config",
+ "mspt-core",
+ "mspt-geom",
+ "mspt-io",
+ "mspt-meshgen",
+ "mspt-transfer",
+ "nalgebra",
+ "parry3d-f64",
+ "rand",
+ "rand_chacha",
+ "rayon",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "smallvec",
+ "tempfile",
+]
+
+[[package]]
+name = "mspt-transfer"
+version = "0.2.1"
+dependencies = [
+ "mspt-core",
+ "nalgebra",
+ "rand",
+ "rayon",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "naga"
 version = "24.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1416,37 +1577,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rustmspt"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "csv",
- "image",
- "indicatif",
- "libc",
- "nalgebra",
- "parry3d-f64",
- "pollster",
- "rand",
- "rand_chacha",
- "rayon",
- "robust",
- "rustfft",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
- "smallvec",
- "spade",
- "tempfile",
- "thiserror 2.0.18",
- "tiff",
- "wgpu",
 ]
 
 [[package]]
@@ -2317,6 +2447,10 @@ name = "xml-rs"
 version = "0.8.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ae8337f8a065cfc972643663ea4279e04e7256de865aa66fe25cec5fb912d3f"
+
+[[package]]
+name = "xtask"
+version = "0.2.1"
 
 [[package]]
 name = "zerocopy"

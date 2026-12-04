@@ -1,0 +1,30 @@
+[package]
+name = "mspt-accel"
+description = "Compute backend policy and optional portable wgpu/WGSL GPU acceleration for RustMSPT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+gpu = ["mspt-core/gpu", "dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+bytemuck = { workspace = true, optional = true }
+mspt-config = { workspace = true }
+mspt-core = { workspace = true }
+mspt-geom = { workspace = true }
+mspt-io = { workspace = true }
+mspt-meshgen = { workspace = true }
+mspt-transfer = { workspace = true }
+nalgebra = { workspace = true }
+pollster = { workspace = true, optional = true }
+rand = { workspace = true }
+rayon = { workspace = true }
+wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+rand_chacha = { workspace = true }
+tempfile = { workspace = true }
